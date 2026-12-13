@@ -4,17 +4,20 @@
 /** Id des Depots, in das bestehende Positionen ohne Depot-Zuordnung gehören. */
 export const DEFAULT_DEPOT_ID = 'd_haupt';
 
+const known = (x) => typeof x === 'number' && Number.isFinite(x);
+
 /**
  * Bringt depot.json in das Format mit mehreren Depots, ohne Daten zu verlieren:
  * { depots: [{ id, name, bank, purpose, note, basis }], positions: [{ ..., depotId }] }
  * basis: 'start' (Standard, «Neustart»: Regeln und G/V ab Startkurs) oder 'cost' (ab Einstand, wo bekannt).
+ * cashChf: freier Investitionsbetrag des Depots in CHF, oder null (nicht erfasst).
  * Ältere Dateien ohne depots-Liste bekommen ein Depot «Hauptdepot», alle
  * Positionen werden ihm zugeordnet. Gibt eine neue Kopie zurück.
  */
 export function normalizeDepot(depot) {
   const d = { ...(depot || {}) };
-  let depots = Array.isArray(d.depots) ? d.depots.map((x) => ({ bank: '', purpose: '', note: '', ...x, basis: x.basis === 'cost' ? 'cost' : 'start' })) : [];
-  if (depots.length === 0) depots = [{ id: DEFAULT_DEPOT_ID, name: 'Hauptdepot', bank: '', purpose: '', note: '', basis: 'start' }];
+  let depots = Array.isArray(d.depots) ? d.depots.map((x) => ({ bank: '', purpose: '', note: '', ...x, basis: x.basis === 'cost' ? 'cost' : 'start', cashChf: known(x.cashChf) ? x.cashChf : null })) : [];
+  if (depots.length === 0) depots = [{ id: DEFAULT_DEPOT_ID, name: 'Hauptdepot', bank: '', purpose: '', note: '', basis: 'start', cashChf: null }];
   const ids = new Set(depots.map((x) => x.id));
   const fallback = depots[0].id;
   d.depots = depots;
@@ -48,8 +51,9 @@ export function groupTotals(depot, quotes = {}, fx = {}, by = 'depot') {
   for (const dp of depot.depots) {
     const key = by === 'depot' ? dp.id : dp[by] || '';
     const label = by === 'depot' ? dp.name : dp[by] || '(ohne Angabe)';
-    if (!groups.has(key)) groups.set(key, { key, label, depots: [], positions: 0, valueChf: 0, costChf: 0, costedValueChf: 0 });
+    if (!groups.has(key)) groups.set(key, { key, label, depots: [], positions: 0, valueChf: 0, costChf: 0, costedValueChf: 0, cashChf: null });
     groups.get(key).depots.push(dp.id);
+    if (known(dp.cashChf)) groups.get(key).cashChf = (groups.get(key).cashChf ?? 0) + dp.cashChf;
   }
   const byDepot = new Map(depot.depots.map((dp) => [dp.id, by === 'depot' ? dp.id : dp[by] || '']));
   for (const r of v.rows) {
@@ -82,7 +86,6 @@ export function missingFields(p) {
   return m;
 }
 
-const known = (x) => typeof x === 'number' && Number.isFinite(x);
 
 /**
  * Bezugsgrösse einer Position für G/V und Regeln.
@@ -181,7 +184,7 @@ const round = (x, d = 6) => Math.round(x * 10 ** d) / 10 ** d;
  * Wendet einen Trade auf das Depot an und gibt ein neues Depot zurück.
  * trade: { side:'buy'|'sell', symbol, depotId (ohne Angabe: erstes Depot), shares, price (Originalwährung), fxRate (-> CHF), feesChf,
  *          date, meta?: {yahoo,name,type,currency} für neue Positionen }
- * Rückgabe: { depot, realizedChf, realizedBasis } (nur bei Verkauf; realizedBasis 'start' oder 'cost')
+ * Rückgabe: { depot, realizedChf, realizedBasis, cashAfter } (realized* nur bei Verkauf; cashAfter = freier Betrag danach oder null)
  */
 export function applyTrade(depot, trade) {
   const base = normalizeDepot(depot);
@@ -253,7 +256,14 @@ export function applyTrade(depot, trade) {
   } else {
     throw new Error('Unbekannte Trade-Richtung.');
   }
-  return { depot: { ...base, positions }, realizedChf, realizedBasis };
+  // Freier Betrag: Kauf (inkl. Gebühren) zieht ab, Verkauf (nach Gebühren) zählt dazu – nur wenn erfasst.
+  const depots = base.depots.map((x) => {
+    if (x.id !== depotId || !known(x.cashChf)) return x;
+    const delta = trade.side === 'buy' ? -(qty * price * rate + fees) : qty * price * rate - fees;
+    return { ...x, cashChf: round(x.cashChf + delta, 2) };
+  });
+  const cashAfter = depots.find((x) => x.id === depotId).cashChf;
+  return { depot: { ...base, depots, positions }, realizedChf, realizedBasis, cashAfter };
 }
 
 /** Anzahl Trades im Kalendermonat des Stichtags (YYYY-MM-DD). */

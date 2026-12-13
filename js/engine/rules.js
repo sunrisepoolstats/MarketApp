@@ -229,10 +229,13 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
   const val = valuate(depot.positions, quotes, prices?.fx || {}, depot.depots);
   // Gewicht pro Titel innerhalb seines eigenen Depots (Depots können verschiedene Strategien haben)
   const weightInDepot = new Map();
+  // Freier Betrag zählt zum Depotwert: Gewicht = Position / (Wertschriften + freier Betrag)
   for (const dp of depot.depots) {
     const v = valuate(depot.positions.filter((p) => p.depotId === dp.id), quotes, prices?.fx || {}, depot.depots);
-    for (const r of v.rows) weightInDepot.set(posKey(r), r.weightPct);
+    const total = v.totalChf + Math.max(dp.cashChf ?? 0, 0);
+    for (const r of v.rows) weightInDepot.set(posKey(r), total > 0 && r.valueChf != null ? (r.valueChf / total) * 100 : null);
   }
+  const cashOf = new Map(depot.depots.map((x) => [x.id, x.cashChf ?? null]));
   const items = [];
   const depotNotes = [];
 
@@ -359,6 +362,16 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
       if (mw && w != null && w >= Number(mw.params.pct)) blocks.push(`Gewicht bereits ${w.toFixed(1)} % (max. ${mw.params.pct} %)`);
       if (tradeLimitReached) blocks.push('Monatslimit an Trades erreicht');
       if (blocks.length) for (const s of buyish) s.blockedBy = blocks.join('; ');
+      // Reicht der freie Betrag des Depots?
+      const cash = depotId ? cashOf.get(depotId) : null;
+      if (cash != null)
+        for (const s of buyish) {
+          const r = ruleList.find((x) => x.id === s.ruleId);
+          const tranche = r?.type === 'below_cost_steps' && r.params.tranche ? (r.params.trancheUnit === 'shares' ? Number(r.params.tranche) * close * (row?.fx || 0) : Number(r.params.tranche)) : null;
+          if (cash <= 0) s.cash = 'kein freier Betrag im Depot';
+          else if (tranche && tranche > cash) s.cash = `freier Betrag CHF ${Math.round(cash)} reicht nicht für die Tranche (CHF ${Math.round(tranche)})`;
+          else s.cash = `frei im Depot: CHF ${Math.round(cash)}`;
+        }
     }
     return { signals };
   };
@@ -366,7 +379,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
   const depotName = new Map(depot.depots.map((x) => [x.id, x.name]));
   for (const row of val.rows) {
     const { signals, noPrice } = evalSymbol(row.symbol, 'position', row, quotes[row.symbol], weightInDepot.get(posKey(row)));
-    items.push({ symbol: row.symbol, name: row.name, kind: 'position', depotId: row.depotId, depotName: depotName.get(row.depotId), status: statusOf(signals), signals, noPrice: !!noPrice });
+    items.push({ symbol: row.symbol, name: row.name, kind: 'position', depotId: row.depotId, depotName: depotName.get(row.depotId), cashChf: cashOf.get(row.depotId), status: statusOf(signals), signals, noPrice: !!noPrice });
   }
   for (const wl of watchlist?.items || []) {
     if (depot.positions.some((p) => p.symbol === wl.symbol)) continue;

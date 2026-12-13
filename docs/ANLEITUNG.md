@@ -139,6 +139,10 @@ Pro Depot wählst du unter **Depots → Bearbeiten → Basis für G/V und Regeln
 - **Startkurs (Neustart, Standard):** Gewinn/Verlust, Nachkauf-Stufen, Stop-Loss und Gewinnziel zählen ab dem Stichtag. Der Trailing-Stop zählt den Höchstkurs ab dem Stichtag.
 - **Einstand:** es zählt der Einstand, wo er bekannt ist. Fehlt er, nimmt die App automatisch den Startkurs.
 
+### Freier Investitionsbetrag
+
+Unter **Depots → Bearbeiten** trägst du pro Depot den **freien Investitionsbetrag** in CHF ein (leer = nicht erfasst). Erfasste Käufe ziehen ihn ab, Verkäufe zählen ihn dazu. Die Übersicht zeigt ihn als «Frei investierbar», das Gewicht pro Titel rechnet ihn zum Depotwert, und Kauf- und Nachkaufsignale sagen, ob er für die Tranche reicht. Gleiche ihn ab und zu mit dem Bankauszug ab.
+
 Mit **Neustart ab heute** setzt du den Startkurs neu: für eine Position im Fenster **Korrigieren**, für ein ganzes Depot unter **Depots → Bearbeiten**. Einstand und Kaufdatum bleiben dabei gespeichert.
 
 ## Im Alltag
