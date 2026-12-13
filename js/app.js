@@ -1,7 +1,7 @@
 import { store, newId, todayIso } from './store.js';
 import { loadSettings, saveSettings, clearSettings, Repo } from './github.js';
 import { esc, num, chf, pct, cls, date, dateTime, toast, modal, formData, busy } from './ui.js';
-import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filterPositions, groupTotals } from './engine/portfolio.js';
+import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filterPositions, groupTotals, fillStartPrices, withStart, basisMap } from './engine/portfolio.js';
 import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps, appliesTo } from './engine/rules.js';
 import { viewChat, viewChatSettings, loadClaudeSettings, saveClaudeSettings } from './chat.js';
 import { showTransfer, scanTransfer } from './transfer.js';
@@ -35,12 +35,37 @@ async function loadData(showToast = false) {
   main.innerHTML = '<p class="muted">Lade Daten …</p>';
   try {
     await store.load();
+    await ensureStartPrices();
     if (showToast) toast('Daten neu geladen');
   } catch (e) {
     store.data = null;
     store.error = e.message;
   }
 }
+
+/**
+ * Positionen ohne Startkurs bekommen den letzten Schlusskurs als Startkurs (Stichtag = Kursdatum).
+ * Läuft beim Laden; der tägliche Prüflauf macht dasselbe für Titel, die noch keinen Kurs hatten.
+ */
+async function ensureStartPrices() {
+  const { changed } = fillStartPrices(store.data.depot, store.data.prices);
+  if (!changed.length) return;
+  try {
+    await store.mutate((data) => {
+      const r = fillStartPrices(data.depot, data.prices);
+      if (!r.changed.length) return;
+      data.depot = r.depot;
+      const dates = [...new Set(r.depot.positions.filter((p) => r.changed.includes(posKey(p))).map((p) => p.startDate).filter(Boolean))];
+      data.journal.entries.push({ id: newId('j'), kind: 'depot_change', date: todayIso(), at: new Date().toISOString(), action: 'Startkurs gesetzt', summary: `${r.changed.map((k) => k.split('/')[1]).join(', ')} (Schlusskurs ${dates.map(date).join(', ')})` });
+    }, `Startkurs gesetzt: ${changed.length} Positionen`);
+  } catch (e) {
+    toast(`Startkurse konnten nicht gespeichert werden: ${e.message}`, 'err');
+  }
+}
+
+/** Basis-Einstellung des Depots einer Position. */
+const depotBasis = (depotId) => basisMap(store.data.depot.depots).get(depotId) || 'start';
+const BASIS_LABEL = { start: 'Startkurs', cost: 'Einstand' };
 
 function route() {
   return location.hash.replace(/^#\/?/, '').split('/')[0];
@@ -184,7 +209,7 @@ function viewOverview() {
   const d = store.data;
   const view = getView();
   const positions = filterPositions(d.depot, view);
-  const v = valuate(positions, d.prices.quotes, d.prices.fx);
+  const v = valuate(positions, d.prices.quotes, d.prices.fx, d.depot.depots);
   const sig = d.signals;
   const rows = [...v.rows].sort((a, b) => (b.valueChf ?? 0) - (a.valueChf ?? 0));
   const inView = new Set(positions.map(posKey));
@@ -205,7 +230,7 @@ function viewOverview() {
     }
     <section class="kpis">
       <div class="kpi"><span>${multi && view.by !== 'all' ? esc(viewLabel(view)) : 'Depotwert'}</span><strong>CHF ${chf(v.totalChf)}</strong></div>
-      <div class="kpi"><span>Gewinn/Verlust</span><strong class="${cls(v.pnlChf)}">CHF ${chf(v.pnlChf)}</strong><small class="${cls(v.pnlChf)}">${pct(v.costTotalChf ? (v.pnlChf / v.costTotalChf) * 100 : null)}</small></div>
+      <div class="kpi"><span title="gegenüber Startkurs bzw. Einstand, je nach Depot">G/V seit Basis</span><strong class="${cls(v.pnlChf)}">CHF ${chf(v.pnlChf)}</strong><small class="${cls(v.pnlChf)}">${pct(v.costTotalChf ? (v.pnlChf / v.costTotalChf) * 100 : null)}</small></div>
       <div class="kpi"><span>Trades diesen Monat</span><strong>${monthTrades}${limitRule ? ` / ${esc(limitRule.params.count)}` : ''}</strong></div>
       <div class="kpi"><span>Letzter Prüflauf</span><strong class="small">${sig ? dateTime(sig.runAt) : 'noch keiner'}</strong></div>
     </section>
@@ -235,7 +260,7 @@ function viewOverview() {
     <section class="card">
       <div class="row-between"><h2>${multi ? esc(viewLabel(view)) : 'Depot'}</h2><div><button class="btn small" id="addpos">Position erfassen</button> <button class="btn small primary" data-trade="" data-depot="${esc(defaultDepot || '')}">Trade erfassen</button></div></div>
       <div class="tablewrap"><table class="grid">
-        <thead><tr><th>Titel</th>${multi ? '<th>Depot</th>' : ''}<th class="r">Anzahl</th><th class="r">Kurs</th><th class="r">Einstand</th><th class="r">Wert CHF</th><th class="r">G/V %</th><th class="r">G/V CHF</th><th class="r">Gewicht</th><th>Status</th></tr></thead>
+        <thead><tr><th>Titel</th>${multi ? '<th>Depot</th>' : ''}<th class="r">Anzahl</th><th class="r">Kurs</th><th class="r" title="Startkurs (Neustart) oder Einstand, je nach Depot-Einstellung">Basis</th><th class="r">Wert CHF</th><th class="r">G/V %</th><th class="r">G/V CHF</th><th class="r">Gewicht</th><th>Status</th></tr></thead>
         <tbody>${rows
           .map(
             (r) => `<tr data-pos="${esc(posKey(r))}" class="click">
@@ -243,7 +268,7 @@ function viewOverview() {
               ${multi ? `<td><small>${esc(depotName(r.depotId))}</small></td>` : ''}
               <td class="r">${num(r.shares, r.shares % 1 ? 4 : 0)}</td>
               <td class="r">${num(r.price)} <small class="muted">${esc(r.currency)}</small></td>
-              <td class="r">${r.costPrice > 0 ? num(r.costPrice) : r.costPrice === 0 ? '<small class="muted">0 (Abspaltung)</small>' : '–'}</td>
+              <td class="r">${r.basisPrice != null ? `${num(r.basisPrice)}<br><small class="muted">${r.basisKind === 'cost' ? 'Einstand' : `Start ${r.basisSince ? date(r.basisSince) : ''}`}</small>` : '<small class="muted">folgt</small>'}</td>
               <td class="r">${chf(r.valueChf)}</td>
               <td class="r ${cls(r.pnlPct)}">${pct(r.pnlPct)}</td>
               <td class="r ${cls(r.pnlChf)}">${chf(r.pnlChf)}</td>
@@ -254,8 +279,8 @@ function viewOverview() {
           .join('')}</tbody>
       </table></div>
       ${multi ? '<p class="muted small">Gewicht: Anteil an dieser Ansicht. Regeln wie «Maximales Gewicht» rechnen mit dem Anteil am eigenen Depot.</p>' : ''}
-      <p class="muted small">Kurse: Tagesschluss ${d.prices.asOf ? `vom Prüflauf ${dateTime(d.prices.asOf)}` : '(noch keine)'}. G/V CHF inklusive Währungseffekt seit Kauf. ${v.missing.length ? `Ohne Kurs: ${esc(v.missing.join(', '))}.` : ''}</p>
-      ${v.incomplete.length ? `<p class="note warn small">Unvollständig erfasst: ${esc(v.incomplete.join(', '))}. Fehlende Werte zählen nicht in Wert, Gewinn und Regeln. Zum Ergänzen die Zeile antippen und «Korrigieren» wählen.</p>` : ''}
+      <p class="muted small">Kurse: Tagesschluss ${d.prices.asOf ? `vom Prüflauf ${dateTime(d.prices.asOf)}` : '(noch keine)'}. G/V gegenüber der Basis: Startkurs am Stichtag (Neustart) oder Einstand, je nach Einstellung des Depots; CHF inklusive Währungseffekt. ${v.missing.length ? `Ohne Kurs: ${esc(v.missing.join(', '))}.` : ''}</p>
+      ${v.incomplete.length ? `<p class="note warn small">Unvollständig erfasst: ${esc(v.incomplete.join(', '))}. Ohne Anzahl fehlt der Wert dieser Positionen in Summen und Regeln. Zum Ergänzen die Zeile antippen und «Korrigieren» wählen.</p>` : ''}
       ${(d.prices.problems || []).length ? `<details><summary>Hinweise vom Prüflauf (${d.prices.problems.length})</summary><ul>${d.prices.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}
     </section>`;
 
@@ -272,13 +297,13 @@ function viewOverview() {
 
 function openPosition(key) {
   const d = store.data;
-  const v = valuate(d.depot.positions, d.prices.quotes, d.prices.fx);
+  const v = valuate(d.depot.positions, d.prices.quotes, d.prices.fx, d.depot.depots);
   const r = v.rows.find((x) => posKey(x) === key);
   if (!r) return;
   const symbol = r.symbol;
   const q = d.prices.quotes?.[symbol];
   const hi = d.state?.highSinceBuy?.[key] ?? d.state?.highSinceBuy?.[symbol];
-  const own = valuate(d.depot.positions.filter((p) => p.depotId === r.depotId), d.prices.quotes, d.prices.fx).rows.find((x) => x.symbol === symbol);
+  const own = valuate(d.depot.positions.filter((p) => p.depotId === r.depotId), d.prices.quotes, d.prices.fx, d.depot.depots).rows.find((x) => x.symbol === symbol);
   const dp = d.depot.depots.find((x) => x.id === r.depotId);
   const dlg = modal(`
     <h2>${esc(r.symbol)} <small class="muted">${esc(r.name || '')}</small></h2>
@@ -288,12 +313,14 @@ function openPosition(key) {
     <dl class="facts">
       <dt>Anzahl</dt><dd>${num(r.shares, r.shares % 1 ? 4 : 0)}</dd>
       <dt>Kurs</dt><dd>${num(r.price)} ${esc(r.currency)} ${q?.date ? `<small class="muted">(${date(q.date)}${q.stale ? ', veraltet' : ''})</small>` : ''}</dd>
-      <dt>Einstand</dt><dd>${num(r.costPrice)} ${esc(r.currency)} · total CHF ${chf(r.costChf, 2)}</dd>
+      <dt>Startkurs</dt><dd>${r.startPrice != null ? `${num(r.startPrice)} ${esc(r.currency)} <small class="muted">(Stichtag ${r.startDate ? date(r.startDate) : '–'})</small> · total CHF ${chf(r.startChf, 2)}` : '<span class="muted">folgt mit dem nächsten Kurs</span>'}</dd>
+      <dt>Einstand</dt><dd>${r.costPrice > 0 ? `${num(r.costPrice)} ${esc(r.currency)} · total CHF ${chf(r.costChf, 2)}` : r.costPrice === 0 ? '0 (Abspaltung)' : '<span class="muted">unbekannt</span>'}</dd>
+      <dt>Basis für G/V und Regeln</dt><dd>${r.basisKind ? BASIS_LABEL[r.basisKind] : '–'}${depotBasis(r.depotId) === 'cost' && r.basisKind === 'start' ? ' <small class="muted">(Einstand unbekannt, darum Startkurs)</small>' : ''}</dd>
       <dt>Wert</dt><dd>CHF ${chf(r.valueChf, 2)} (${pct(own?.weightPct, false)} des Depots${multiDepot() ? `, ${pct(r.weightPct, false)} von allen` : ''})</dd>
       <dt>G/V</dt><dd class="${cls(r.pnlChf)}">${pct(r.pnlPct)} in ${esc(r.currency)} · CHF ${chf(r.pnlChf, 2)} (${pct(r.pnlPctChf)})</dd>
       <dt>50-/200-Tage-Linie</dt><dd>${num(q?.sma50)} / ${num(q?.sma200)}</dd>
       <dt>52-Wochen-Hoch</dt><dd>${num(q?.high52w)}</dd>
-      <dt>Höchstkurs seit Kauf</dt><dd>${hi ? `${num(hi.high)} <small class="muted">(ab ${date(hi.since)})</small>` : '–'}</dd>
+      <dt>Höchstkurs seit Kauf/Stichtag</dt><dd>${hi ? `${num(hi.high)} <small class="muted">(ab ${date(hi.since)})</small>` : '–'}</dd>
       <dt>Kursquelle</dt><dd><code>${esc(r.yahoo)}</code></dd>
       <dt>Depot</dt><dd>${esc(dp?.name || '–')}${dp?.bank ? ` · ${esc(dp.bank)}` : ''}${dp?.purpose ? ` · ${esc(dp.purpose)}` : ''}</dd>
       <dt>Gekauft ab</dt><dd>${r.openedAt ? date(r.openedAt) : '–'}</dd>
@@ -324,8 +351,11 @@ function saveCorrection(key, after, reason) {
     if (!data.depot.depots.some((x) => x.id === after.depotId)) throw new Error('Unbekanntes Depot.');
     const clash = data.depot.positions.findIndex((x) => x.symbol === sym && x.depotId === after.depotId);
     if (clash >= 0 && clash !== i) throw new Error(`${sym} ist im Depot «${depotName(after.depotId)}» schon vorhanden. Bitte die bestehende Position korrigieren.`);
-    if (i >= 0) data.depot.positions[i] = { ...before, ...after };
-    else data.depot.positions.push(after);
+    // Fehlender Startkurs: letzter Schlusskurs; fehlender CHF-Betrag wird nachgerechnet.
+    const merged = withStart(i >= 0 ? { ...before, ...after } : after, data.prices.quotes?.[sym], data.prices.fx);
+    after = merged;
+    if (i >= 0) data.depot.positions[i] = merged;
+    else data.depot.positions.push(merged);
     data.depot.updatedAt = new Date().toISOString();
     data.journal.entries.push({ id: newId('j'), kind: 'correction', date: todayIso(), at: new Date().toISOString(), symbol: sym, depotId: after.depotId, reason, before, after });
   }, `Korrektur ${sym}: ${reason}`);
@@ -339,6 +369,7 @@ function openCorrection(key, depotId = null, { preset = null, source = null, onS
   const d = store.data;
   const p = key ? findPos(key) : null;
   const v = { ...(p || {}), ...(preset || {}) };
+  const q0 = d.prices.quotes?.[v.symbol];
   const currencies = ['USD', 'AUD', 'CAD', 'GBP', 'EUR', 'CHF'];
   if (v.currency && !currencies.includes(v.currency)) currencies.push(v.currency);
   const dlg = modal(`
@@ -354,13 +385,21 @@ function openCorrection(key, depotId = null, { preset = null, source = null, onS
         <label>Währung<select name="currency">${currencies.map((c) => `<option ${v.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
         <label>Depot${depotSelect('depotId', v.depotId || depotId || depots()[0].id)}</label>
         <label>Anzahl<input name="shares" type="number" step="any" min="0" value="${v.shares ?? ''}"></label>
-        <label>Einstandskurs (Originalwährung)<input name="costPrice" type="number" step="any" min="0" value="${v.costPrice ?? ''}"></label>
-        <label>Einstand total CHF<input name="costChf" type="number" step="any" min="0" value="${v.costChf ?? ''}"></label>
-        <label>Gekauft ab (für Trailing-Stop)<input name="openedAt" type="date" value="${esc(v.openedAt || '')}"></label>
+        <label>Startkurs (Originalwährung)<input name="startPrice" type="number" step="any" min="0" value="${v.startPrice ?? ''}" placeholder="leer = letzter Schlusskurs"></label>
+        <label>Stichtag<input name="startDate" type="date" value="${esc(v.startDate || '')}"></label>
       </div>
+      <p><button type="button" class="btn small" data-act="restart">Neustart ab heute</button> <small class="muted">setzt Startkurs und Stichtag auf den letzten Schlusskurs${q0?.date ? ` (${date(q0.date)}: ${num(q0.close)} ${esc(v.currency || '')})` : ''}; Regeln und G/V zählen dann ab hier.</small></p>
+      <details ${v.costPrice != null || v.openedAt ? 'open' : ''}><summary>Einstand und Kaufdatum (freiwillig, falls bekannt)</summary>
+      <div class="grid2">
+        <label>Einstandskurs (Originalwährung)<input name="costPrice" type="number" step="any" min="0" value="${v.costPrice ?? ''}" placeholder="unbekannt"></label>
+        <label>Einstand total CHF<input name="costChf" type="number" step="any" min="0" value="${v.costChf ?? ''}" placeholder="wird berechnet"></label>
+        <label>Kaufdatum<input name="openedAt" type="date" value="${esc(v.openedAt || '')}"></label>
+      </div>
+      <p class="muted small">Ohne Einstand rechnet die App mit dem Startkurs, auch wenn das Depot auf «Einstand» steht. Ohne Kaufdatum zählt der Trailing-Stop ab dem Stichtag.</p>
+      </details>
       <label>Notiz zur Position<input name="note" value="${esc(v.note || '')}"></label>
       <label>Grund der Korrektur (fürs Journal, freiwillig)<input name="reason" placeholder="z.B. Aktiensplit 10:1" value="${esc(preset?.reason || '')}"></label>
-      <p class="muted small">Pflicht ist nur das Kürzel. Fehlende Angaben kannst du später ergänzen; bis dahin ist die Position als «unvollständig» markiert und zählt nicht in Summen und Regeln, die den fehlenden Wert brauchen.</p>
+      <p class="muted small">Pflicht ist nur das Kürzel. Ohne Anzahl ist die Position als «unvollständig» markiert, weil sich ihr Wert nicht berechnen lässt. Der Startkurs wird automatisch gesetzt, sobald ein Kurs da ist.</p>
       <p class="row-between">
         ${p && !preset ? '<button type="button" class="btn danger" data-act="del">Position entfernen</button>' : '<span></span>'}
         <button class="btn primary">Speichern</button>
@@ -376,7 +415,13 @@ function openCorrection(key, depotId = null, { preset = null, source = null, onS
     const costPrice = numOrNull(f.costPrice);
     const rate = fxRate(d.prices.fx, f.currency);
     const costChf = f.costChf !== '' ? Number(f.costChf) : rate && shares != null && costPrice != null ? Math.round(shares * costPrice * rate * 100) / 100 : null;
-    const after = { symbol: sym, depotId: f.depotId, yahoo: f.yahoo.trim() || sym, name: f.name, type: f.type, currency: f.currency, shares, costPrice, costChf, openedAt: f.openedAt || null, note: f.note };
+    const startPrice = numOrNull(f.startPrice);
+    const startDate = f.startDate || null;
+    // Startwerte in CHF neu rechnen, wenn sich Startkurs, Stichtag oder Anzahl ändern; sonst (z.B. nach Trades) beibehalten.
+    const startChanged = !p || startPrice !== (p.startPrice ?? null) || startDate !== (p.startDate ?? null) || shares !== (p.shares ?? null) || form.dataset.restart;
+    const startFx = startPrice == null ? null : form.dataset.restart || !p?.startFx || startPrice !== p.startPrice ? rate : p.startFx;
+    const start = startPrice == null ? { startPrice: null, startDate: null, startFx: null, startChf: null } : { startPrice, startDate, startFx, startChf: startChanged ? (shares != null && startFx ? Math.round(shares * startPrice * startFx * 100) / 100 : null) : p.startChf ?? null };
+    const after = { symbol: sym, depotId: f.depotId, yahoo: f.yahoo.trim() || sym, name: f.name, type: f.type, currency: f.currency, shares, costPrice, costChf, openedAt: f.openedAt || null, ...start, note: f.note };
     const reason = f.reason.trim() || (p ? 'Korrektur ohne Angabe' : 'Ersterfassung');
     busy(form.querySelector('.primary'), () => saveCorrection(p ? key : null, after, reason)).then(() => {
       dlg.close();
@@ -384,6 +429,16 @@ function openCorrection(key, depotId = null, { preset = null, source = null, onS
       if (onSaved) onSaved(after);
       else render();
     }, () => {});
+  };
+  dlg.querySelector('[data-act=restart]').onclick = () => {
+    const sym = form.symbol.value.trim().toUpperCase();
+    const q = d.prices.quotes?.[sym];
+    if (!(q?.close > 0)) return toast(`Für ${sym || 'diesen Titel'} gibt es noch keinen Kurs. Der Startkurs wird nach dem nächsten Prüflauf gesetzt.`, 'warn');
+    form.startPrice.value = q.close;
+    form.startDate.value = q.date || todayIso();
+    form.dataset.restart = '1';
+    if (!form.reason.value.trim()) form.reason.value = `Neustart ab ${date(q.date || todayIso())}`;
+    toast('Startkurs gesetzt. Mit «Speichern» übernehmen.');
   };
   const del = dlg.querySelector('[data-act=del]');
   if (del)
@@ -496,7 +551,7 @@ function openTradeForm(symbol, depotId = null) {
     const amount = qty * price * rate;
     el('amount').value = amount ? `CHF ${chf(amount, 2)}` : '–';
     const { dId } = current();
-    const v = valuate(d.depot.positions.filter((p) => p.depotId === dId), d.prices.quotes, d.prices.fx);
+    const v = valuate(d.depot.positions.filter((p) => p.depotId === dId), d.prices.quotes, d.prices.fx, d.depot.depots);
     const total = v.totalChf;
     const cur = v.rows.find((r) => r.symbol === s)?.valueChf || 0;
     const side = el('side').value;
@@ -564,7 +619,7 @@ function openTradeForm(symbol, depotId = null) {
         const elsewhere = data.depot.positions.find((p) => p.symbol === s);
         if (!isNew && !inDepot && elsewhere) trade.meta = { yahoo: elsewhere.yahoo, name: elsewhere.name, currency: elsewhere.currency, type: elsewhere.type };
         else if (!isNew && !inDepot && wl) trade.meta = { yahoo: wl.yahoo, name: wl.name, currency: wl.currency, type: wl.type || 'Aktie' };
-        const { depot, realizedChf } = applyTrade(data.depot, trade);
+        const { depot, realizedChf, realizedBasis } = applyTrade(data.depot, trade);
         data.depot = { ...depot, updatedAt: new Date().toISOString() };
         if (f.side === 'buy' && wl) data.watchlist.items = data.watchlist.items.filter((w) => w.symbol !== s);
         data.journal.entries.push({
@@ -582,6 +637,7 @@ function openTradeForm(symbol, depotId = null) {
           feesChf: trade.feesChf,
           amountChf: Math.round(trade.shares * trade.price * trade.fxRate * 100) / 100,
           realizedChf,
+          ...(realizedBasis ? { realizedBasis } : {}),
           ruleId: f.ruleId || null,
           ruleText: f.ruleId ? (rule ? describeRule(rule, depots()) : 'Watchlist-Einstiegsmarke') : null,
           ruleBreak: !f.ruleId,
@@ -608,14 +664,14 @@ function viewDepots() {
       <h2>${title}</h2>
       ${help ? `<p class="muted small">${help}</p>` : ''}
       <div class="tablewrap"><table class="grid">
-        <thead><tr><th>${by === 'depot' ? 'Depot' : by === 'bank' ? 'Bank' : 'Zweck / Strategie'}</th>${by === 'depot' ? '<th>Bank</th><th>Zweck</th>' : '<th class="r">Depots</th>'}<th class="r">Titel</th><th class="r">Wert CHF</th><th class="r">Anteil</th><th class="r">G/V CHF</th><th class="r">G/V %</th><th></th></tr></thead>
+        <thead><tr><th>${by === 'depot' ? 'Depot' : by === 'bank' ? 'Bank' : 'Zweck / Strategie'}</th>${by === 'depot' ? '<th>Bank</th><th>Zweck</th><th title="Bezug für G/V und Regeln">Basis</th>' : '<th class="r">Depots</th>'}<th class="r">Titel</th><th class="r">Wert CHF</th><th class="r">Anteil</th><th class="r">G/V CHF</th><th class="r">G/V %</th><th></th></tr></thead>
         <tbody>${rows
           .map((g) => {
             const dp = by === 'depot' ? d.depot.depots.find((x) => x.id === g.key) : null;
             const view = by === 'depot' ? { by: 'depot', value: g.key } : { by, value: g.key };
             return `<tr>
               <td><a href="#/" data-view="${esc(JSON.stringify(view))}"><strong>${esc(g.label)}</strong></a>${dp?.note ? `<br><small class="muted">${esc(dp.note)}</small>` : ''}</td>
-              ${by === 'depot' ? `<td>${esc(dp.bank || '–')}</td><td>${esc(dp.purpose || '–')}</td>` : `<td class="r">${g.depots.length}</td>`}
+              ${by === 'depot' ? `<td>${esc(dp.bank || '–')}</td><td>${esc(dp.purpose || '–')}</td><td>${BASIS_LABEL[dp.basis] || 'Startkurs'}</td>` : `<td class="r">${g.depots.length}</td>`}
               <td class="r">${g.positions}</td>
               <td class="r">${chf(g.valueChf)}</td>
               <td class="r">${pct(g.sharePct, false)}</td>
@@ -662,6 +718,11 @@ function openDepot(id) {
       <datalist id="banklist">${banks.map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
       <datalist id="purposelist">${purposes.map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
       <label>Notiz<input name="note" value="${esc(dp?.note || '')}"></label>
+      <label>Basis für G/V und Regeln<select name="basis">
+        <option value="start" ${dp?.basis !== 'cost' ? 'selected' : ''}>Startkurs (Neustart ab Stichtag)</option>
+        <option value="cost" ${dp?.basis === 'cost' ? 'selected' : ''}>Einstand (wo bekannt, sonst Startkurs)</option>
+      </select></label>
+      ${dp && count ? `<p><button type="button" class="btn small" data-act="restart">Neustart ab heute für alle ${count} Positionen</button> <small class="muted">setzt bei allen Positionen dieses Depots Startkurs und Stichtag auf den letzten Schlusskurs.</small></p>` : ''}
       <p class="row-between">
         ${dp ? `<button type="button" class="btn danger" data-act="del" ${count || d.depot.depots.length === 1 ? 'disabled title="Nur leere Depots lassen sich löschen; das letzte Depot bleibt."' : ''}>Depot löschen</button>` : '<span></span>'}
         <button class="btn primary">Speichern</button>
@@ -672,7 +733,7 @@ function openDepot(id) {
   form.onsubmit = (e) => {
     e.preventDefault();
     const f = formData(form);
-    const item = { id: dp?.id || newId('d'), name: f.name.trim() || dp?.name || f.bank.trim() || `Depot ${d.depot.depots.length + 1}`, bank: f.bank, purpose: f.purpose, note: f.note };
+    const item = { id: dp?.id || newId('d'), name: f.name.trim() || dp?.name || f.bank.trim() || `Depot ${d.depot.depots.length + 1}`, bank: f.bank, purpose: f.purpose, note: f.note, basis: f.basis === 'cost' ? 'cost' : 'start' };
     busy(form.querySelector('.primary'), () =>
       store.mutate((data) => {
         if (data.depot.depots.some((x) => x.id !== item.id && x.name.toLowerCase() === item.name.toLowerCase())) throw new Error('Es gibt schon ein Depot mit diesem Namen.');
@@ -680,13 +741,36 @@ function openDepot(id) {
         if (i >= 0) data.depot.depots[i] = { ...data.depot.depots[i], ...item };
         else data.depot.depots.push(item);
         data.depot.updatedAt = new Date().toISOString();
-        data.journal.entries.push({ id: newId('j'), kind: 'depot_change', date: todayIso(), at: new Date().toISOString(), action: i >= 0 ? 'geändert' : 'neu', depotId: item.id, summary: [item.name, item.bank, item.purpose].filter(Boolean).join(' · ') });
+        data.journal.entries.push({ id: newId('j'), kind: 'depot_change', date: todayIso(), at: new Date().toISOString(), action: i >= 0 ? 'geändert' : 'neu', depotId: item.id, summary: [item.name, item.bank, item.purpose, `Basis ${BASIS_LABEL[item.basis]}`].filter(Boolean).join(' · ') });
       }, `Depot ${dp ? 'geändert' : 'neu'}: ${item.name}`),
     ).then(() => {
       dlg.close();
       render();
     }, () => {});
   };
+  const restart = dlg.querySelector('[data-act=restart]');
+  if (restart)
+    restart.onclick = () => {
+      if (!confirm(`Neustart für alle Positionen in «${dp.name}»? Startkurs und Stichtag werden auf den letzten Schlusskurs gesetzt; Einstand und Kaufdatum bleiben gespeichert.`)) return;
+      busy(restart, () =>
+        store.mutate((data) => {
+          const done = [];
+          data.depot.positions = data.depot.positions.map((p) => {
+            if (p.depotId !== id) return p;
+            const n = withStart(p, data.prices.quotes?.[p.symbol], data.prices.fx, { force: true });
+            if (n !== p) done.push(p.symbol);
+            return n;
+          });
+          data.depot.updatedAt = new Date().toISOString();
+          data.journal.entries.push({ id: newId('j'), kind: 'depot_change', date: todayIso(), at: new Date().toISOString(), action: 'Neustart', depotId: id, summary: `${dp.name}: ${done.join(', ') || 'keine Kurse'}` });
+          return done;
+        }, `Neustart: ${dp.name}`),
+      ).then((done) => {
+        dlg.close();
+        toast(`Neustart gesetzt für ${done.length} Positionen.`);
+        render();
+      }, () => {});
+    };
   const del = dlg.querySelector('[data-act=del]');
   if (del && !del.disabled)
     del.onclick = () => {
@@ -977,7 +1061,7 @@ function viewJournal() {
                 let body = '';
                 if (e.kind === 'trade')
                   body = `<strong>${e.side === 'buy' ? 'Kauf' : 'Verkauf'} ${num(e.shares, e.shares % 1 ? 4 : 0)} ${esc(e.symbol)}</strong> zu ${num(e.price)} ${esc(e.currency)} · CHF ${chf(e.amountChf)}
-                  ${typeof e.realizedChf === 'number' ? ` · realisiert <span class="${cls(e.realizedChf)}">CHF ${chf(e.realizedChf)}</span>` : ''}
+                  ${typeof e.realizedChf === 'number' ? ` · realisiert <span class="${cls(e.realizedChf)}">CHF ${chf(e.realizedChf)}</span>${e.realizedBasis === 'start' ? ' <small class="muted">(ab Startkurs)</small>' : ''}` : ''}
                   ${e.ruleBreak ? ' <span class="chip st-triggered">Regelbruch</span>' : ` <span class="chip st-none">Regel: ${esc(e.ruleText || '')}</span>`}${e.checklistMissing?.length ? ` <span class="chip warn">Checkliste unvollständig</span>` : ''}
                   <br><small class="muted">These gültig: ${esc(e.checklist?.thesisValid || '–')} · Ausstieg: ${esc(e.checklist?.exitPlan || '–')} · Stimmung: ${esc(e.checklist?.mood || '–')} · Grund: ${esc(e.checklist?.reason || '–')}</small>`;
                 else if (e.kind === 'depot_change') body = `Depot ${esc(e.action)}: <strong>${esc(e.summary)}</strong>`;

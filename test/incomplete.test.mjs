@@ -15,15 +15,15 @@ const depot = normalizeDepot({
   ],
 });
 
-test('missingFields nennt, was fehlt', () => {
+test('missingFields: nur Anzahl und Währung zählen, ein unbekannter Einstand nicht', () => {
   assert.deepEqual(missingFields(depot.positions[0]), []);
-  assert.deepEqual(missingFields(depot.positions[1]), ['Anzahl', 'Einstandskurs']);
-  assert.deepEqual(missingFields(depot.positions[2]), ['Einstandskurs']);
-  assert.deepEqual(missingFields({ shares: 1, costPrice: 1, costChf: null, currency: 'USD' }), ['Einstand CHF']);
+  assert.deepEqual(missingFields(depot.positions[1]), ['Anzahl']);
+  assert.deepEqual(missingFields(depot.positions[2]), []);
+  assert.deepEqual(missingFields({ shares: 1, currency: '' }), ['Währung']);
   assert.equal(fxRate(fx, ''), null, 'ohne Währung kein Kurs (nicht stillschweigend 1)');
 });
 
-test('Bewertung: ohne Anzahl kein Wert, ohne Einstand kein Gewinn, Summen bleiben richtig', () => {
+test('Bewertung: ohne Anzahl kein Wert, ohne Basis kein Gewinn, Summen bleiben richtig', () => {
   const v = valuate(depot.positions, quotes, fx);
   const b = v.rows.find((r) => r.symbol === 'BBB');
   const c = v.rows.find((r) => r.symbol === 'CCC');
@@ -33,9 +33,9 @@ test('Bewertung: ohne Anzahl kein Wert, ohne Einstand kein Gewinn, Summen bleibe
   assert.equal(v.totalChf, 120);
   assert.equal(v.costTotalChf, 50);
   assert.equal(v.pnlChf, 50, 'Gewinn nur aus AAA');
-  assert.deepEqual(v.incomplete, ['BBB', 'CCC']);
+  assert.deepEqual(v.incomplete, ['BBB']);
   assert.deepEqual(v.missing, [], 'fehlende Anzahl ist kein fehlender Kurs');
-  const [g] = groupTotals(depot, quotes, fx, 'depot');
+  const [g] = groupTotals({ ...depot, depots: depot.depots.map((x) => ({ ...x, basis: 'cost' })) }, quotes, fx, 'depot');
   assert.equal(g.valueChf, 120);
   assert.equal(g.pnlChf, 50);
 });

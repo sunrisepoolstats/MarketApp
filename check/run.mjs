@@ -16,7 +16,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { computeIndicators, highSince } from '../js/engine/indicators.js';
 import { evaluate, RULE_TYPES, ACTION_LABELS } from '../js/engine/rules.js';
-import { normalizeDepot, posKey } from '../js/engine/portfolio.js';
+import { normalizeDepot, posKey, fillStartPrices, basisMap, basisOf } from '../js/engine/portfolio.js';
 
 const args = process.argv.slice(2);
 const argVal = (name, def) => {
@@ -59,7 +59,7 @@ export async function main() {
   const source = await import(`./sources/${sourceName}.mjs`);
   const today = process.env.RUN_DATE || new Date().toISOString().slice(0, 10);
 
-  const depot = normalizeDepot(await readJson('depot.json'));
+  let depot = normalizeDepot(await readJson('depot.json'));
   const watchlist = await readJson('watchlist.json', { items: [] });
   const rules = await readJson('rules.json', { rules: [] });
   const journal = await readJson('journal.json', { entries: [] });
@@ -100,14 +100,23 @@ export async function main() {
     }
   }
 
-  // Höchstkurs seit Kauf für den Trailing-Stop nachführen
+  // Fehlende Startkurse (neue Positionen) mit dem heutigen Schlusskurs setzen.
+  const filled = fillStartPrices(depot, { quotes: Object.fromEntries(Object.entries(quotes).filter(([, q]) => !q.stale)), fx });
+  if (filled.changed.length) {
+    depot = filled.depot;
+    await writeJson('depot.json', { ...depot, updatedAt: new Date().toISOString() });
+    console.log(`Startkurs gesetzt: ${filled.changed.join(', ')}`);
+  }
+
+  // Höchstkurs seit Kauf bzw. Stichtag (je nach Basis des Depots) für den Trailing-Stop nachführen
   const highSinceBuy = {};
+  const bm = basisMap(depot.depots);
   // Schlüssel «Depot/Titel»; ältere Zustände mit nur «Titel» werden übernommen.
   for (const p of depot.positions) {
     const key = posKey(p);
     const q = quotes[p.symbol];
     const prev = state.highSinceBuy?.[key] ?? state.highSinceBuy?.[p.symbol];
-    const since = p.openedAt || prev?.since || today;
+    const since = basisOf(p, bm.get(p.depotId)).since || prev?.since || today;
     let high = prev && prev.since === since ? prev.high : null;
     if (high == null && seriesBySymbol[p.symbol]) high = highSince(seriesBySymbol[p.symbol], since);
     if (q?.close != null && !q.stale) high = Math.max(high ?? 0, q.close);
