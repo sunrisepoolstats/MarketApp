@@ -1,5 +1,6 @@
 // Lädt und speichert die Daten aus dem privaten Repository.
 import { Repo, GitHubError, loadSettings } from './github.js';
+import { normalizeDepot } from './engine/portfolio.js';
 
 const FILES = {
   depot: ['depot.json', { positions: [] }],
@@ -58,9 +59,41 @@ export const store = {
   },
 };
 
+/**
+ * Liest eine Datei ausserhalb der Kerndaten (z.B. Chats). Gibt fallback zurück, wenn sie fehlt.
+ */
+export async function readExtra(path, fallback) {
+  const repo = store.repo || new Repo(loadSettings());
+  return repo.readJson(path, null, fallback);
+}
+
+/**
+ * Schreibt Dateien ausserhalb der Kerndaten in einem Commit. fn bekommt den
+ * aktuellen Stand (über readExtra lesen) und gibt { 'pfad': objekt } zurück.
+ * Bei gleichzeitigen Änderungen wird wiederholt.
+ */
+export async function writeExtra(fn, message) {
+  const repo = store.repo || new Repo(loadSettings());
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const sha = await repo.headSha();
+    const files = await fn();
+    try {
+      const newSha = await repo.commitFiles(sha, files, message);
+      if (store.sha === sha) store.sha = newSha;
+      return;
+    } catch (e) {
+      if (e instanceof GitHubError && (e.status === 409 || e.status === 422) && attempt < 2) continue;
+      throw e;
+    }
+  }
+}
+
 async function readAll(repo, sha) {
   const entries = await Promise.all(Object.entries(FILES).map(async ([k, [path, fb]]) => [k, await repo.readJson(path, sha, fb)]));
-  return Object.fromEntries(entries);
+  const data = Object.fromEntries(entries);
+  // Ältere depot.json ohne Depotliste: im Speicher umstellen; gespeichert wird beim nächsten Ändern.
+  data.depot = normalizeDepot(data.depot);
+  return data;
 }
 
 export function newId(prefix) {

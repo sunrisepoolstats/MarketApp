@@ -16,6 +16,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { computeIndicators, highSince } from '../js/engine/indicators.js';
 import { evaluate, RULE_TYPES, ACTION_LABELS } from '../js/engine/rules.js';
+import { normalizeDepot, posKey } from '../js/engine/portfolio.js';
 
 const args = process.argv.slice(2);
 const argVal = (name, def) => {
@@ -58,7 +59,7 @@ export async function main() {
   const source = await import(`./sources/${sourceName}.mjs`);
   const today = process.env.RUN_DATE || new Date().toISOString().slice(0, 10);
 
-  const depot = await readJson('depot.json');
+  const depot = normalizeDepot(await readJson('depot.json'));
   const watchlist = await readJson('watchlist.json', { items: [] });
   const rules = await readJson('rules.json', { rules: [] });
   const journal = await readJson('journal.json', { entries: [] });
@@ -66,7 +67,7 @@ export async function main() {
   const previous = await readJson('prices/latest.json', { quotes: {}, fx: {} });
 
   const instruments = new Map();
-  for (const p of depot.positions) instruments.set(p.symbol, { symbol: p.symbol, yahoo: p.yahoo || p.symbol, currency: p.currency, openedAt: p.openedAt || null, held: true });
+  for (const p of depot.positions) if (!instruments.has(p.symbol)) instruments.set(p.symbol, { symbol: p.symbol, yahoo: p.yahoo || p.symbol, currency: p.currency, openedAt: p.openedAt || null, held: true });
   for (const w of watchlist.items || []) if (!instruments.has(w.symbol)) instruments.set(w.symbol, { symbol: w.symbol, yahoo: w.yahoo || w.symbol, currency: w.currency, held: false });
 
   const problems = [];
@@ -101,21 +102,24 @@ export async function main() {
 
   // Höchstkurs seit Kauf für den Trailing-Stop nachführen
   const highSinceBuy = {};
+  // Schlüssel «Depot/Titel»; ältere Zustände mit nur «Titel» werden übernommen.
   for (const p of depot.positions) {
+    const key = posKey(p);
     const q = quotes[p.symbol];
-    const prev = state.highSinceBuy?.[p.symbol];
+    const prev = state.highSinceBuy?.[key] ?? state.highSinceBuy?.[p.symbol];
     const since = p.openedAt || prev?.since || today;
     let high = prev && prev.since === since ? prev.high : null;
     if (high == null && seriesBySymbol[p.symbol]) high = highSince(seriesBySymbol[p.symbol], since);
     if (q?.close != null && !q.stale) high = Math.max(high ?? 0, q.close);
-    if (high != null) highSinceBuy[p.symbol] = { since, high };
+    if (high != null) highSinceBuy[key] = { since, high };
   }
 
   const prices = { asOf: new Date().toISOString(), source: sourceName, fx, quotes, problems };
   const newState = { ...state, highSinceBuy };
   const result = evaluate({ depot, watchlist, rules, prices, state: newState, journal, today });
 
-  const triggered = result.items.flatMap((it) => it.signals.filter((s) => s.state === 'triggered' && !s.blockedBy).map((s) => ({ ...s, symbol: it.symbol })));
+  const triggered = result.items.flatMap((it) => it.signals.filter((s) => s.state === 'triggered' && !s.blockedBy).map((s) => ({ ...s, symbol: it.symbol, depotName: it.depotName })));
+  const multi = depot.depots.length > 1;
   const prevKeys = new Set(state.lastTriggered || []);
   const fresh = triggered.filter((s) => !prevKeys.has(s.key));
   newState.lastTriggered = triggered.map((s) => s.key);
@@ -136,7 +140,7 @@ export async function main() {
   await writeJson('state.json', newState);
 
   const failedAll = instruments.size > 0 && Object.values(quotes).every((q) => q.stale);
-  const lines = fresh.map((s) => `${s.symbol}: ${ACTION_LABELS[s.action] || s.action} – ${s.ruleType === 'watchlist_entry' ? 'Einstiegsmarke Watchlist' : RULE_TYPES[s.ruleType]?.label || s.ruleType}`);
+  const lines = fresh.map((s) => `${s.symbol}${multi && s.depotName ? ` (${s.depotName})` : ''}: ${ACTION_LABELS[s.action] || s.action} – ${s.ruleType === 'watchlist_entry' ? 'Einstiegsmarke Watchlist' : RULE_TYPES[s.ruleType]?.label || s.ruleType}`);
   console.log(`Prüflauf ${today}: ${instruments.size} Titel, ${triggered.length} Regeln ausgelöst, davon ${fresh.length} neu.`);
   for (const p of problems) console.log(`Hinweis: ${p}`);
   for (const l of lines) console.log(`Neu: ${l}`);

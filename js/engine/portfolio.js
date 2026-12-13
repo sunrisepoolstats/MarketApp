@@ -1,6 +1,71 @@
 // Depotbewertung und Nachführung von Positionen aus Journal-Trades.
 // Reine Funktionen, laufen im Browser und in Node.
 
+/** Id des Depots, in das bestehende Positionen ohne Depot-Zuordnung gehören. */
+export const DEFAULT_DEPOT_ID = 'd_haupt';
+
+/**
+ * Bringt depot.json in das Format mit mehreren Depots, ohne Daten zu verlieren:
+ * { depots: [{ id, name, bank, purpose, note }], positions: [{ ..., depotId }] }
+ * Ältere Dateien ohne depots-Liste bekommen ein Depot «Hauptdepot», alle
+ * Positionen werden ihm zugeordnet. Gibt eine neue Kopie zurück.
+ */
+export function normalizeDepot(depot) {
+  const d = { ...(depot || {}) };
+  let depots = Array.isArray(d.depots) ? d.depots.map((x) => ({ bank: '', purpose: '', note: '', ...x })) : [];
+  if (depots.length === 0) depots = [{ id: DEFAULT_DEPOT_ID, name: 'Hauptdepot', bank: '', purpose: '', note: '' }];
+  const ids = new Set(depots.map((x) => x.id));
+  const fallback = depots[0].id;
+  d.depots = depots;
+  d.positions = (d.positions || []).map((p) => ({ ...p, depotId: ids.has(p.depotId) ? p.depotId : fallback }));
+  return d;
+}
+
+/** Eindeutiger Schlüssel einer Position: derselbe Titel kann in mehreren Depots liegen. */
+export function posKey(p) {
+  return `${p.depotId || DEFAULT_DEPOT_ID}/${p.symbol}`;
+}
+
+/**
+ * Wählt Positionen nach Ansicht aus.
+ * view: { by: 'all' } | { by: 'depot', value: id } | { by: 'bank', value } | { by: 'purpose', value }
+ */
+export function filterPositions(depot, view) {
+  if (!view || view.by === 'all') return depot.positions;
+  const match = new Set(depot.depots.filter((x) => (view.by === 'depot' ? x.id : (x[view.by] || '')) === view.value).map((x) => x.id));
+  return depot.positions.filter((p) => match.has(p.depotId));
+}
+
+/**
+ * Summen nach Depot, Bank oder Zweck.
+ * by: 'depot' | 'bank' | 'purpose'
+ * Rückgabe: [{ key, label, depots: [ids], positions, valueChf, costChf, pnlChf, pnlPct, sharePct }]
+ */
+export function groupTotals(depot, quotes = {}, fx = {}, by = 'depot') {
+  const v = valuate(depot.positions, quotes, fx);
+  const groups = new Map();
+  for (const dp of depot.depots) {
+    const key = by === 'depot' ? dp.id : dp[by] || '';
+    const label = by === 'depot' ? dp.name : dp[by] || '(ohne Angabe)';
+    if (!groups.has(key)) groups.set(key, { key, label, depots: [], positions: 0, valueChf: 0, costChf: 0 });
+    groups.get(key).depots.push(dp.id);
+  }
+  const byDepot = new Map(depot.depots.map((dp) => [dp.id, by === 'depot' ? dp.id : dp[by] || '']));
+  for (const r of v.rows) {
+    const g = groups.get(byDepot.get(r.depotId));
+    if (!g) continue;
+    g.positions++;
+    g.valueChf += r.valueChf ?? 0;
+    g.costChf += r.costChf ?? 0;
+  }
+  return [...groups.values()].map((g) => ({
+    ...g,
+    pnlChf: g.valueChf - g.costChf,
+    pnlPct: g.costChf > 0 ? ((g.valueChf - g.costChf) / g.costChf) * 100 : null,
+    sharePct: v.totalChf > 0 ? (g.valueChf / v.totalChf) * 100 : null,
+  }));
+}
+
 export function fxRate(fx, currency) {
   if (!currency || currency === 'CHF') return 1;
   const r = fx?.[currency];
@@ -37,13 +102,17 @@ const round = (x, d = 6) => Math.round(x * 10 ** d) / 10 ** d;
 
 /**
  * Wendet einen Trade auf das Depot an und gibt ein neues Depot zurück.
- * trade: { side:'buy'|'sell', symbol, shares, price (Originalwährung), fxRate (-> CHF), feesChf,
+ * trade: { side:'buy'|'sell', symbol, depotId (ohne Angabe: erstes Depot), shares, price (Originalwährung), fxRate (-> CHF), feesChf,
  *          date, meta?: {yahoo,name,type,currency} für neue Positionen }
  * Rückgabe: { depot, realizedChf } (realizedChf nur bei Verkauf)
  */
 export function applyTrade(depot, trade) {
-  const positions = depot.positions.map((p) => ({ ...p }));
-  const idx = positions.findIndex((p) => p.symbol === trade.symbol);
+  const base = normalizeDepot(depot);
+  const depotId = trade.depotId || base.depots[0].id;
+  if (!base.depots.some((x) => x.id === depotId)) throw new Error('Unbekanntes Depot.');
+  const depotName = base.depots.find((x) => x.id === depotId).name;
+  const positions = base.positions.map((p) => ({ ...p }));
+  const idx = positions.findIndex((p) => p.symbol === trade.symbol && p.depotId === depotId);
   const qty = Number(trade.shares);
   const price = Number(trade.price);
   const rate = Number(trade.fxRate) || 1;
@@ -57,6 +126,7 @@ export function applyTrade(depot, trade) {
       const m = trade.meta || {};
       positions.push({
         symbol: trade.symbol,
+        depotId,
         yahoo: m.yahoo || trade.symbol,
         name: m.name || '',
         type: m.type || 'Aktie',
@@ -76,9 +146,9 @@ export function applyTrade(depot, trade) {
       p.shares = newShares;
     }
   } else if (trade.side === 'sell') {
-    if (idx === -1) throw new Error(`${trade.symbol} ist nicht im Depot.`);
+    if (idx === -1) throw new Error(`${trade.symbol} ist nicht im Depot «${depotName}».`);
     const p = positions[idx];
-    if (qty > p.shares + 1e-9) throw new Error(`Es sind nur ${p.shares} Stück ${p.symbol} im Depot.`);
+    if (qty > p.shares + 1e-9) throw new Error(`Es sind nur ${p.shares} Stück ${p.symbol} im Depot «${depotName}».`);
     const soldCostChf = (p.costChf || 0) * (qty / p.shares);
     realizedChf = round(qty * price * rate - fees - soldCostChf, 2);
     p.shares = round(p.shares - qty);
@@ -87,7 +157,7 @@ export function applyTrade(depot, trade) {
   } else {
     throw new Error('Unbekannte Trade-Richtung.');
   }
-  return { depot: { ...depot, positions }, realizedChf };
+  return { depot: { ...base, positions }, realizedChf };
 }
 
 /** Anzahl Trades im Kalendermonat des Stichtags (YYYY-MM-DD). */
@@ -96,9 +166,14 @@ export function tradesInMonth(journal, isoDate) {
   return journal.entries.filter((e) => e.kind === 'trade' && e.date?.slice(0, 7) === month).length;
 }
 
-/** Datum des letzten Kaufs eines Titels laut Journal, oder null. */
-export function lastBuyDate(journal, symbol) {
-  const buys = journal.entries.filter((e) => e.kind === 'trade' && e.side === 'buy' && e.symbol === symbol).map((e) => e.date);
+/**
+ * Datum des letzten Kaufs eines Titels laut Journal, oder null.
+ * Mit depotId zählen nur Käufe in diesem Depot (Einträge ohne Depot zählen überall).
+ */
+export function lastBuyDate(journal, symbol, depotId = null) {
+  const buys = journal.entries
+    .filter((e) => e.kind === 'trade' && e.side === 'buy' && e.symbol === symbol && (!depotId || !e.depotId || e.depotId === depotId))
+    .map((e) => e.date);
   return buys.length ? buys.sort().at(-1) : null;
 }
 

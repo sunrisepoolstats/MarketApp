@@ -1,14 +1,17 @@
 import { store, newId, todayIso } from './store.js';
 import { loadSettings, saveSettings, clearSettings, Repo } from './github.js';
 import { esc, num, chf, pct, cls, date, dateTime, toast, modal, formData, busy } from './ui.js';
-import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate } from './engine/portfolio.js';
-import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps } from './engine/rules.js';
+import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filterPositions, groupTotals } from './engine/portfolio.js';
+import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps, appliesTo } from './engine/rules.js';
+import { viewChat, viewChatSettings } from './chat.js';
 
 const main = document.getElementById('main');
 const ROUTES = {
   '': viewOverview,
   watchlist: viewWatchlist,
+  depots: viewDepots,
   regeln: viewRules,
+  chat: () => viewChat(main, { openRule, logRuleChange, render }),
   journal: viewJournal,
   auswertung: viewStats,
   einstellungen: viewSettings,
@@ -75,8 +78,68 @@ function viewError() {
 
 // ---------- Hilfsfunktionen für Daten ----------
 
-function signalsFor(symbol) {
-  return store.data.signals?.items?.find((i) => i.symbol === symbol) || null;
+function signalsFor(symbol, depotId = null) {
+  const items = store.data.signals?.items || [];
+  if (depotId) return items.find((i) => i.symbol === symbol && (i.depotId ? i.depotId === depotId : true)) || null;
+  return items.find((i) => i.symbol === symbol) || null;
+}
+
+const BANKS = ['Swissquote', 'Migros Bank'];
+const VIEW_KEY = 'marketapp.view';
+
+function depots() {
+  return store.data.depot.depots;
+}
+
+function depotName(id) {
+  return depots().find((x) => x.id === id)?.name || '–';
+}
+
+function multiDepot() {
+  return depots().length > 1;
+}
+
+/** Aktuelle Ansicht der Übersicht: alle, ein Depot, eine Bank oder ein Zweck. */
+function getView() {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY) || 'null');
+    if (!v || v.by === 'all') return { by: 'all' };
+    if (v.by === 'depot' && !depots().some((x) => x.id === v.value)) return { by: 'all' };
+    if ((v.by === 'bank' || v.by === 'purpose') && !depots().some((x) => (x[v.by] || '') === v.value)) return { by: 'all' };
+    return v;
+  } catch {
+    return { by: 'all' };
+  }
+}
+
+function setView(v) {
+  localStorage.setItem(VIEW_KEY, JSON.stringify(v));
+}
+
+function viewLabel(v) {
+  if (v.by === 'depot') return `Depot ${depotName(v.value)}`;
+  if (v.by === 'bank') return `Bank ${v.value || '(ohne Angabe)'}`;
+  if (v.by === 'purpose') return `Zweck ${v.value || '(ohne Angabe)'}`;
+  return 'Alle Depots';
+}
+
+function viewOptions(current) {
+  const opt = (v, label) => `<option value="${esc(JSON.stringify(v))}" ${JSON.stringify(v) === JSON.stringify(current) ? 'selected' : ''}>${esc(label)}</option>`;
+  const uniq = (k) => [...new Set(depots().map((x) => x[k] || ''))].sort((a, b) => a.localeCompare(b));
+  return [
+    opt({ by: 'all' }, 'Alle Depots'),
+    `<optgroup label="Depot">${depots().map((x) => opt({ by: 'depot', value: x.id }, x.name)).join('')}</optgroup>`,
+    `<optgroup label="Bank">${uniq('bank').map((b) => opt({ by: 'bank', value: b }, b || '(ohne Angabe)')).join('')}</optgroup>`,
+    `<optgroup label="Zweck / Strategie">${uniq('purpose').map((b) => opt({ by: 'purpose', value: b }, b || '(ohne Angabe)')).join('')}</optgroup>`,
+  ].join('');
+}
+
+function depotSelect(name, selected, { required = true } = {}) {
+  return `<select name="${name}" ${required ? 'required' : ''}>${depots().map((x) => `<option value="${esc(x.id)}" ${x.id === selected ? 'selected' : ''}>${esc(x.name)}${x.bank ? ` · ${esc(x.bank)}` : ''}</option>`).join('')}</select>`;
+}
+
+function findPos(key) {
+  return store.data.depot.positions.find((p) => posKey(p) === key) || null;
 }
 
 function statusChip(item) {
@@ -116,17 +179,29 @@ function symbolsAll() {
 
 function viewOverview() {
   const d = store.data;
-  const v = valuate(d.depot.positions, d.prices.quotes, d.prices.fx);
+  const view = getView();
+  const positions = filterPositions(d.depot, view);
+  const v = valuate(positions, d.prices.quotes, d.prices.fx);
   const sig = d.signals;
   const rows = [...v.rows].sort((a, b) => (b.valueChf ?? 0) - (a.valueChf ?? 0));
-  const triggered = (sig?.items || []).filter((i) => i.status === 'triggered');
-  const watching = (sig?.items || []).filter((i) => i.status === 'watch');
+  const inView = new Set(positions.map(posKey));
+  const shown = (i) => view.by === 'all' || (i.kind === 'watch' ? false : inView.has(`${i.depotId || ''}/${i.symbol}`) || (!i.depotId && positions.some((p) => p.symbol === i.symbol)));
+  const triggered = (sig?.items || []).filter((i) => i.status === 'triggered' && shown(i));
+  const watching = (sig?.items || []).filter((i) => i.status === 'watch' && shown(i));
+  const multi = multiDepot();
+  const defaultDepot = view.by === 'depot' ? view.value : null;
   const monthTrades = tradesInMonth(d.journal, todayIso());
   const limitRule = d.rules.rules.find((r) => r.enabled && r.type === 'max_trades_month');
 
   main.innerHTML = `
+    ${
+      multi
+        ? `<section class="viewbar"><label>Ansicht <select id="view">${viewOptions(view)}</select></label>
+           <a class="small" href="#/depots">Depots verwalten und vergleichen</a></section>`
+        : ''
+    }
     <section class="kpis">
-      <div class="kpi"><span>Depotwert</span><strong>CHF ${chf(v.totalChf)}</strong></div>
+      <div class="kpi"><span>${multi && view.by !== 'all' ? esc(viewLabel(view)) : 'Depotwert'}</span><strong>CHF ${chf(v.totalChf)}</strong></div>
       <div class="kpi"><span>Gewinn/Verlust</span><strong class="${cls(v.pnlChf)}">CHF ${chf(v.pnlChf)}</strong><small class="${cls(v.pnlChf)}">${pct(v.costTotalChf ? (v.pnlChf / v.costTotalChf) * 100 : null)}</small></div>
       <div class="kpi"><span>Trades diesen Monat</span><strong>${monthTrades}${limitRule ? ` / ${esc(limitRule.params.count)}` : ''}</strong></div>
       <div class="kpi"><span>Letzter Prüflauf</span><strong class="small">${sig ? dateTime(sig.runAt) : 'noch keiner'}</strong></div>
@@ -144,9 +219,9 @@ function viewOverview() {
           ? `<div class="sigcards">${[...triggered, ...watching]
               .map(
                 (i) => `<article class="sigcard st-${i.status}">
-                  <header><strong>${esc(i.symbol)}</strong> ${statusChip(i)} ${i.kind === 'watch' ? '<span class="chip">Watchlist</span>' : ''}</header>
+                  <header><strong>${esc(i.symbol)}</strong> ${statusChip(i)} ${i.kind === 'watch' ? '<span class="chip">Watchlist</span>' : multi && i.depotId ? `<span class="chip">${esc(depotName(i.depotId))}</span>` : ''}</header>
                   ${signalList(i)}
-                  <button class="btn small" data-trade="${esc(i.symbol)}">Trade erfassen</button>
+                  <button class="btn small" data-trade="${esc(i.symbol)}" data-depot="${esc(i.depotId || '')}">Trade erfassen</button>
                 </article>`,
               )
               .join('')}</div>`
@@ -155,13 +230,14 @@ function viewOverview() {
     </section>
 
     <section class="card">
-      <div class="row-between"><h2>Depot</h2><div><button class="btn small" id="addpos">Position erfassen</button> <button class="btn small primary" data-trade="">Trade erfassen</button></div></div>
+      <div class="row-between"><h2>${multi ? esc(viewLabel(view)) : 'Depot'}</h2><div><button class="btn small" id="addpos">Position erfassen</button> <button class="btn small primary" data-trade="" data-depot="${esc(defaultDepot || '')}">Trade erfassen</button></div></div>
       <div class="tablewrap"><table class="grid">
-        <thead><tr><th>Titel</th><th class="r">Anzahl</th><th class="r">Kurs</th><th class="r">Einstand</th><th class="r">Wert CHF</th><th class="r">G/V %</th><th class="r">G/V CHF</th><th class="r">Gewicht</th><th>Status</th></tr></thead>
+        <thead><tr><th>Titel</th>${multi ? '<th>Depot</th>' : ''}<th class="r">Anzahl</th><th class="r">Kurs</th><th class="r">Einstand</th><th class="r">Wert CHF</th><th class="r">G/V %</th><th class="r">G/V CHF</th><th class="r">Gewicht</th><th>Status</th></tr></thead>
         <tbody>${rows
           .map(
-            (r) => `<tr data-pos="${esc(r.symbol)}" class="click">
+            (r) => `<tr data-pos="${esc(posKey(r))}" class="click">
               <td><strong>${esc(r.symbol)}</strong><br><small class="muted">${esc(r.name || '')}</small></td>
+              ${multi ? `<td><small>${esc(depotName(r.depotId))}</small></td>` : ''}
               <td class="r">${num(r.shares, r.shares % 1 ? 4 : 0)}</td>
               <td class="r">${num(r.price)} <small class="muted">${esc(r.currency)}</small></td>
               <td class="r">${r.costPrice > 0 ? num(r.costPrice) : '<small class="muted">0 (Abspaltung)</small>'}</td>
@@ -169,59 +245,70 @@ function viewOverview() {
               <td class="r ${cls(r.pnlPct)}">${pct(r.pnlPct)}</td>
               <td class="r ${cls(r.pnlChf)}">${chf(r.pnlChf)}</td>
               <td class="r">${pct(r.weightPct, false)}</td>
-              <td>${statusChip(signalsFor(r.symbol))}</td>
+              <td>${statusChip(signalsFor(r.symbol, r.depotId))}</td>
             </tr>`,
           )
           .join('')}</tbody>
       </table></div>
+      ${multi ? '<p class="muted small">Gewicht: Anteil an dieser Ansicht. Regeln wie «Maximales Gewicht» rechnen mit dem Anteil am eigenen Depot.</p>' : ''}
       <p class="muted small">Kurse: Tagesschluss ${d.prices.asOf ? `vom Prüflauf ${dateTime(d.prices.asOf)}` : '(noch keine)'}. G/V CHF inklusive Währungseffekt seit Kauf. ${v.missing.length ? `Ohne Kurs: ${esc(v.missing.join(', '))}.` : ''}</p>
       ${(d.prices.problems || []).length ? `<details><summary>Hinweise vom Prüflauf (${d.prices.problems.length})</summary><ul>${d.prices.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}
     </section>`;
 
-  main.querySelectorAll('[data-trade]').forEach((b) => (b.onclick = () => openTradeForm(b.dataset.trade || null)));
+  main.querySelectorAll('[data-trade]').forEach((b) => (b.onclick = () => openTradeForm(b.dataset.trade || null, b.dataset.depot || defaultDepot)));
   main.querySelectorAll('[data-pos]').forEach((tr) => (tr.onclick = () => openPosition(tr.dataset.pos)));
-  document.getElementById('addpos').onclick = () => openCorrection(null);
+  document.getElementById('addpos').onclick = () => openCorrection(null, defaultDepot);
+  const viewSel = document.getElementById('view');
+  if (viewSel)
+    viewSel.onchange = () => {
+      setView(JSON.parse(viewSel.value));
+      viewOverview();
+    };
 }
 
-function openPosition(symbol) {
+function openPosition(key) {
   const d = store.data;
   const v = valuate(d.depot.positions, d.prices.quotes, d.prices.fx);
-  const r = v.rows.find((x) => x.symbol === symbol);
+  const r = v.rows.find((x) => posKey(x) === key);
+  if (!r) return;
+  const symbol = r.symbol;
   const q = d.prices.quotes?.[symbol];
-  const hi = d.state?.highSinceBuy?.[symbol];
+  const hi = d.state?.highSinceBuy?.[key] ?? d.state?.highSinceBuy?.[symbol];
+  const own = valuate(d.depot.positions.filter((p) => p.depotId === r.depotId), d.prices.quotes, d.prices.fx).rows.find((x) => x.symbol === symbol);
+  const dp = d.depot.depots.find((x) => x.id === r.depotId);
   const dlg = modal(`
     <h2>${esc(r.symbol)} <small class="muted">${esc(r.name || '')}</small></h2>
-    ${statusChip(signalsFor(symbol))}
-    ${signalList(signalsFor(symbol))}
+    ${statusChip(signalsFor(symbol, r.depotId))}
+    ${signalList(signalsFor(symbol, r.depotId))}
     <dl class="facts">
       <dt>Anzahl</dt><dd>${num(r.shares, r.shares % 1 ? 4 : 0)}</dd>
       <dt>Kurs</dt><dd>${num(r.price)} ${esc(r.currency)} ${q?.date ? `<small class="muted">(${date(q.date)}${q.stale ? ', veraltet' : ''})</small>` : ''}</dd>
       <dt>Einstand</dt><dd>${num(r.costPrice)} ${esc(r.currency)} · total CHF ${chf(r.costChf, 2)}</dd>
-      <dt>Wert</dt><dd>CHF ${chf(r.valueChf, 2)} (${pct(r.weightPct, false)} des Depots)</dd>
+      <dt>Wert</dt><dd>CHF ${chf(r.valueChf, 2)} (${pct(own?.weightPct, false)} des Depots${multiDepot() ? `, ${pct(r.weightPct, false)} von allen` : ''})</dd>
       <dt>G/V</dt><dd class="${cls(r.pnlChf)}">${pct(r.pnlPct)} in ${esc(r.currency)} · CHF ${chf(r.pnlChf, 2)} (${pct(r.pnlPctChf)})</dd>
       <dt>50-/200-Tage-Linie</dt><dd>${num(q?.sma50)} / ${num(q?.sma200)}</dd>
       <dt>52-Wochen-Hoch</dt><dd>${num(q?.high52w)}</dd>
       <dt>Höchstkurs seit Kauf</dt><dd>${hi ? `${num(hi.high)} <small class="muted">(ab ${date(hi.since)})</small>` : '–'}</dd>
       <dt>Kursquelle</dt><dd><code>${esc(r.yahoo)}</code></dd>
-      <dt>Bank</dt><dd>${esc(r.broker || '–')}</dd>
+      <dt>Depot</dt><dd>${esc(dp?.name || '–')}${dp?.bank ? ` · ${esc(dp.bank)}` : ''}${dp?.purpose ? ` · ${esc(dp.purpose)}` : ''}</dd>
       <dt>Gekauft ab</dt><dd>${r.openedAt ? date(r.openedAt) : '–'}</dd>
       ${r.note ? `<dt>Notiz</dt><dd>${esc(r.note)}</dd>` : ''}
     </dl>
     <p><button class="btn primary" data-act="trade">Trade erfassen</button> <button class="btn" data-act="fix">Korrigieren</button></p>`);
   dlg.querySelector('[data-act=trade]').onclick = () => {
     dlg.close();
-    openTradeForm(symbol);
+    openTradeForm(symbol, r.depotId);
   };
   dlg.querySelector('[data-act=fix]').onclick = () => {
     dlg.close();
-    openCorrection(symbol);
+    openCorrection(key);
   };
 }
 
 // Manuelle Korrektur (Abspaltung, Split, Gratisaktien, Ersterfassung)
-function openCorrection(symbol) {
+function openCorrection(key, depotId = null) {
   const d = store.data;
-  const p = symbol ? d.depot.positions.find((x) => x.symbol === symbol) : null;
+  const p = key ? findPos(key) : null;
   const dlg = modal(`
     <h2>${p ? `${esc(p.symbol)} korrigieren` : 'Position erfassen'}</h2>
     <p class="muted">Nur für Ereignisse ohne eigenen Trade: Ersterfassung, Abspaltung, Aktiensplit, Gratisaktien oder Abgleich mit dem Bankauszug. Käufe und Verkäufe bitte als Trade erfassen. Jede Korrektur wird im Journal festgehalten.</p>
@@ -232,7 +319,7 @@ function openCorrection(symbol) {
         <label>Name<input name="name" value="${esc(p?.name || '')}"></label>
         <label>Typ<select name="type">${['Aktie', 'ETF', 'Fonds', 'Andere'].map((t) => `<option ${p?.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         <label>Währung<select name="currency">${['USD', 'AUD', 'CAD', 'GBP', 'EUR', 'CHF'].map((c) => `<option ${p?.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-        <label>Bank<select name="broker">${['', 'Swissquote', 'Migros Bank'].map((b) => `<option ${p?.broker === b ? 'selected' : ''} value="${b}">${b || '–'}</option>`).join('')}</select></label>
+        <label>Depot${depotSelect('depotId', p?.depotId || depotId || depots()[0].id)}</label>
         <label>Anzahl<input name="shares" type="number" step="any" min="0" required value="${p?.shares ?? ''}"></label>
         <label>Einstandskurs (Originalwährung)<input name="costPrice" type="number" step="any" min="0" required value="${p?.costPrice ?? ''}"></label>
         <label>Einstand total CHF<input name="costChf" type="number" step="any" min="0" value="${p?.costChf ?? ''}"></label>
@@ -254,16 +341,18 @@ function openCorrection(symbol) {
     const costPrice = Number(f.costPrice);
     const rate = fxRate(d.prices.fx, f.currency);
     const costChf = f.costChf !== '' ? Number(f.costChf) : rate ? Math.round(shares * costPrice * rate * 100) / 100 : 0;
-    const after = { symbol: sym, yahoo: f.yahoo, name: f.name, type: f.type, currency: f.currency, broker: f.broker, shares, costPrice, costChf, openedAt: f.openedAt || null, note: f.note };
+    const after = { symbol: sym, depotId: f.depotId, yahoo: f.yahoo, name: f.name, type: f.type, currency: f.currency, shares, costPrice, costChf, openedAt: f.openedAt || null, note: f.note };
     busy(form.querySelector('.primary'), () =>
       store.mutate((data) => {
-        const i = data.depot.positions.findIndex((x) => x.symbol === sym);
+        const i = p ? data.depot.positions.findIndex((x) => posKey(x) === key) : -1;
         const before = i >= 0 ? data.depot.positions[i] : null;
-        if (!p && before) throw new Error(`${sym} ist schon im Depot. Bitte die bestehende Position korrigieren.`);
+        if (p && !before) throw new Error('Die Position wurde inzwischen geändert. Bitte neu laden.');
+        const clash = data.depot.positions.findIndex((x) => x.symbol === sym && x.depotId === f.depotId);
+        if (clash >= 0 && clash !== i) throw new Error(`${sym} ist im Depot «${depotName(f.depotId)}» schon vorhanden. Bitte die bestehende Position korrigieren.`);
         if (i >= 0) data.depot.positions[i] = { ...before, ...after };
         else data.depot.positions.push(after);
         data.depot.updatedAt = new Date().toISOString();
-        data.journal.entries.push({ id: newId('j'), kind: 'correction', date: todayIso(), at: new Date().toISOString(), symbol: sym, reason: f.reason, before, after });
+        data.journal.entries.push({ id: newId('j'), kind: 'correction', date: todayIso(), at: new Date().toISOString(), symbol: sym, depotId: f.depotId, reason: f.reason, before, after });
       }, `Korrektur ${sym}: ${f.reason}`),
     ).then(() => {
       dlg.close();
@@ -279,10 +368,10 @@ function openCorrection(symbol) {
       if (!confirm(`${p.symbol} ohne Verkauf aus dem Depot entfernen? Für Verkäufe bitte einen Trade erfassen.`)) return;
       busy(del, () =>
         store.mutate((data) => {
-          const i = data.depot.positions.findIndex((x) => x.symbol === p.symbol);
+          const i = data.depot.positions.findIndex((x) => posKey(x) === key);
           if (i < 0) return;
           const [before] = data.depot.positions.splice(i, 1);
-          data.journal.entries.push({ id: newId('j'), kind: 'correction', date: todayIso(), at: new Date().toISOString(), symbol: p.symbol, reason, before, after: null });
+          data.journal.entries.push({ id: newId('j'), kind: 'correction', date: todayIso(), at: new Date().toISOString(), symbol: p.symbol, depotId: p.depotId, reason, before, after: null });
         }, `Position ${p.symbol} entfernt: ${reason}`),
       ).then(() => {
         dlg.close();
@@ -293,7 +382,8 @@ function openCorrection(symbol) {
 
 // ---------- Trade erfassen mit Checkliste ----------
 
-function openTradeForm(symbol) {
+function openTradeForm(symbol, depotId = null) {
+  if (!depotId && symbol) depotId = store.data.depot.positions.find((p) => p.symbol === symbol)?.depotId || null;
   const d = store.data;
   const syms = symbolsAll();
   const dlg = modal(`
@@ -302,6 +392,7 @@ function openTradeForm(symbol) {
     <form class="form">
       <fieldset><legend>Trade</legend>
       <div class="grid2">
+        ${multiDepot() ? `<label>Depot${depotSelect('depotId', depotId || depots()[0].id)}</label>` : `<input type="hidden" name="depotId" value="${esc(depots()[0].id)}">`}
         <label>Richtung<select name="side"><option value="buy">Kauf</option><option value="sell">Verkauf</option></select></label>
         <label>Titel<select name="symbol">${syms.map((s) => `<option value="${esc(s.symbol)}" ${s.symbol === symbol ? 'selected' : ''}>${esc(s.symbol)}${s.held ? '' : ' (Watchlist)'}</option>`).join('')}<option value="__new">Neuer Titel …</option></select></label>
       </div>
@@ -311,7 +402,6 @@ function openTradeForm(symbol) {
         <label>Name<input name="newName"></label>
         <label>Währung<select name="newCurrency">${['USD', 'AUD', 'CAD', 'GBP', 'EUR', 'CHF'].map((c) => `<option>${c}</option>`).join('')}</select></label>
         <label>Typ<select name="newType"><option>Aktie</option><option>ETF</option><option>Fonds</option><option>Andere</option></select></label>
-        <label>Bank<select name="newBroker"><option value="">–</option><option>Swissquote</option><option>Migros Bank</option></select></label>
       </div>
       <div class="grid2">
         <label>Datum<input name="date" type="date" required value="${todayIso()}"></label>
@@ -344,21 +434,23 @@ function openTradeForm(symbol) {
     const sym = el('symbol').value;
     const isNew = sym === '__new';
     const s = isNew ? el('newSymbol').value.trim().toUpperCase() : sym;
-    const pos = d.depot.positions.find((p) => p.symbol === s);
+    const dId = el('depotId').value;
+    const pos = d.depot.positions.find((p) => p.symbol === s && p.depotId === dId);
+    const other = d.depot.positions.find((p) => p.symbol === s);
     const wl = (d.watchlist.items || []).find((w) => w.symbol === s);
-    const currency = isNew ? el('newCurrency').value : pos?.currency || wl?.currency || 'USD';
-    return { s, isNew, pos, wl, currency };
+    const currency = isNew ? el('newCurrency').value : pos?.currency || other?.currency || wl?.currency || 'USD';
+    return { s, isNew, pos, other, wl, currency, dId };
   }
 
   function refreshRules() {
-    const { s, wl } = current();
+    const { s, wl, pos, dId } = current();
     const side = el('side').value;
     const groups = side === 'buy' ? ['kauf', 'nachkauf', 'depot'] : ['verkauf', 'depot'];
-    const item = signalsFor(s);
+    const item = signalsFor(s, pos ? dId : null);
     const trig = new Set((item?.signals || []).filter((x) => x.state === 'triggered' && !x.blockedBy).map((x) => x.ruleId));
     const opts = d.rules.rules
-      .filter((r) => r.enabled && groups.includes(RULE_TYPES[r.type]?.group) && !RULE_TYPES[r.type]?.constraint && (r.scope.all || r.scope.symbols?.includes(s)))
-      .map((r) => ({ id: r.id, label: `${trig.has(r.id) ? '✓ ausgelöst: ' : ''}${describeRule(r)}` }));
+      .filter((r) => groups.includes(RULE_TYPES[r.type]?.group) && !RULE_TYPES[r.type]?.constraint && appliesTo(r, s, dId))
+      .map((r) => ({ id: r.id, label: `${trig.has(r.id) ? '✓ ausgelöst: ' : ''}${describeRule(r, depots())}` }));
     if (side === 'buy' && wl?.entryPrice) opts.push({ id: `watchlist:${s}`, label: `${trig.has(`watchlist:${s}`) ? '✓ ausgelöst: ' : ''}Watchlist-Einstiegsmarke ${wl.entryPrice}` });
     opts.sort((a, b) => b.label.startsWith('✓') - a.label.startsWith('✓'));
     el('ruleId').innerHTML = `<option value="">Keine Regel (spontan, wird als Regelbruch markiert)</option>` + opts.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('');
@@ -378,7 +470,8 @@ function openTradeForm(symbol) {
     const rate = Number(el('fxRate').value) || 0;
     const amount = qty * price * rate;
     el('amount').value = amount ? `CHF ${chf(amount, 2)}` : '–';
-    const v = valuate(d.depot.positions, d.prices.quotes, d.prices.fx);
+    const { dId } = current();
+    const v = valuate(d.depot.positions.filter((p) => p.depotId === dId), d.prices.quotes, d.prices.fx);
     const total = v.totalChf;
     const cur = v.rows.find((r) => r.symbol === s)?.valueChf || 0;
     const side = el('side').value;
@@ -389,20 +482,21 @@ function openTradeForm(symbol) {
 
     const warns = [];
     if (!el('ruleId').value) warns.push('Keine auslösende Regel: der Trade wird als <strong>Regelbruch</strong> markiert.');
-    const mw = d.rules.rules.find((r) => r.enabled && r.type === 'max_weight' && (r.scope.all || r.scope.symbols?.includes(s)));
+    const mw = d.rules.rules.find((r) => r.type === 'max_weight' && appliesTo(r, s, dId));
     if (mw && side === 'buy' && w > Number(mw.params.pct)) warns.push(`Die Position wäre danach ${pct(w, false)} des Depots, deine Grenze ist ${esc(mw.params.pct)} %.`);
     const lim = d.rules.rules.find((r) => r.enabled && r.type === 'max_trades_month');
     const mt = tradesInMonth(d.journal, el('date').value || todayIso());
     if (lim && mt >= Number(lim.params.count)) warns.push(`Du hast diesen Monat schon ${mt} Trades erfasst (Grenze ${esc(lim.params.count)}).`);
     if (side === 'buy' && form.querySelector('[name=thesisValid]:checked')?.value === 'nein') warns.push('Du kaufst, obwohl die These nicht mehr gilt.');
     if (side === 'sell' && pos && qty > pos.shares) warns.push(`Es sind nur ${num(pos.shares, 0)} Stück im Depot.`);
+    if (side === 'sell' && !pos && !isNew) warns.push(`${esc(s)} liegt nicht im Depot «${esc(depotName(el('depotId').value))}».`);
     if (['gierig', 'FOMO (Angst, etwas zu verpassen)', 'frustriert'].includes(el('mood').value)) warns.push('Deine Stimmung spricht für eine Nacht Abstand, bevor du handelst.');
     form.querySelector('.warnings').innerHTML = warns.map((w) => `<p class="note warn">${w}</p>`).join('');
   }
 
   ['price', 'fxRate'].forEach((n) => el(n).addEventListener('input', () => (el(n).dataset.touched = '1')));
   form.addEventListener('input', (e) => {
-    if (['symbol', 'side', 'newSymbol'].includes(e.target.name)) {
+    if (['symbol', 'side', 'newSymbol', 'depotId'].includes(e.target.name)) {
       if (e.target.name === 'symbol') {
         delete el('price').dataset.touched;
         delete el('fxRate').dataset.touched;
@@ -429,13 +523,17 @@ function openTradeForm(symbol) {
       fxRate: Number(f.fxRate),
       feesChf: Number(f.feesChf) || 0,
       date: f.date,
-      meta: isNew ? { yahoo: f.newYahoo || s, name: f.newName, currency, type: f.newType, broker: f.newBroker } : undefined,
+      depotId: f.depotId,
+      meta: isNew ? { yahoo: f.newYahoo || s, name: f.newName, currency, type: f.newType } : undefined,
     };
     const rule = d.rules.rules.find((r) => r.id === f.ruleId);
     busy(form.querySelector('.primary'), () =>
       store.mutate((data) => {
         const wl = (data.watchlist.items || []).find((w) => w.symbol === s);
-        if (!isNew && !data.depot.positions.some((p) => p.symbol === s) && wl) trade.meta = { yahoo: wl.yahoo, name: wl.name, currency: wl.currency, type: wl.type || 'Aktie' };
+        const inDepot = data.depot.positions.some((p) => p.symbol === s && p.depotId === f.depotId);
+        const elsewhere = data.depot.positions.find((p) => p.symbol === s);
+        if (!isNew && !inDepot && elsewhere) trade.meta = { yahoo: elsewhere.yahoo, name: elsewhere.name, currency: elsewhere.currency, type: elsewhere.type };
+        else if (!isNew && !inDepot && wl) trade.meta = { yahoo: wl.yahoo, name: wl.name, currency: wl.currency, type: wl.type || 'Aktie' };
         const { depot, realizedChf } = applyTrade(data.depot, trade);
         data.depot = { ...depot, updatedAt: new Date().toISOString() };
         if (f.side === 'buy' && wl) data.watchlist.items = data.watchlist.items.filter((w) => w.symbol !== s);
@@ -446,6 +544,7 @@ function openTradeForm(symbol) {
           at: new Date().toISOString(),
           side: f.side,
           symbol: s,
+          depotId: f.depotId,
           shares: trade.shares,
           price: trade.price,
           currency,
@@ -454,7 +553,7 @@ function openTradeForm(symbol) {
           amountChf: Math.round(trade.shares * trade.price * trade.fxRate * 100) / 100,
           realizedChf,
           ruleId: f.ruleId || null,
-          ruleText: f.ruleId ? (rule ? describeRule(rule) : 'Watchlist-Einstiegsmarke') : null,
+          ruleText: f.ruleId ? (rule ? describeRule(rule, depots()) : 'Watchlist-Einstiegsmarke') : null,
           ruleBreak: !f.ruleId,
           checklist: { thesisValid: f.thesisValid, sizeAfter: form.elements.sizeAfter.value, exitPlan: f.exitPlan, mood: f.mood, reason: f.reason },
         });
@@ -465,6 +564,114 @@ function openTradeForm(symbol) {
       render();
     }, () => {});
   };
+}
+
+// ---------- Depots ----------
+
+function viewDepots() {
+  const d = store.data;
+  const { quotes, fx } = d.prices;
+  const table = (by, title, help) => {
+    const rows = groupTotals(d.depot, quotes, fx, by).sort((a, b) => b.valueChf - a.valueChf);
+    return `<section class="card">
+      <h2>${title}</h2>
+      ${help ? `<p class="muted small">${help}</p>` : ''}
+      <div class="tablewrap"><table class="grid">
+        <thead><tr><th>${by === 'depot' ? 'Depot' : by === 'bank' ? 'Bank' : 'Zweck / Strategie'}</th>${by === 'depot' ? '<th>Bank</th><th>Zweck</th>' : '<th class="r">Depots</th>'}<th class="r">Titel</th><th class="r">Wert CHF</th><th class="r">Anteil</th><th class="r">G/V CHF</th><th class="r">G/V %</th><th></th></tr></thead>
+        <tbody>${rows
+          .map((g) => {
+            const dp = by === 'depot' ? d.depot.depots.find((x) => x.id === g.key) : null;
+            const view = by === 'depot' ? { by: 'depot', value: g.key } : { by, value: g.key };
+            return `<tr>
+              <td><a href="#/" data-view="${esc(JSON.stringify(view))}"><strong>${esc(g.label)}</strong></a>${dp?.note ? `<br><small class="muted">${esc(dp.note)}</small>` : ''}</td>
+              ${by === 'depot' ? `<td>${esc(dp.bank || '–')}</td><td>${esc(dp.purpose || '–')}</td>` : `<td class="r">${g.depots.length}</td>`}
+              <td class="r">${g.positions}</td>
+              <td class="r">${chf(g.valueChf)}</td>
+              <td class="r">${pct(g.sharePct, false)}</td>
+              <td class="r ${cls(g.pnlChf)}">${chf(g.pnlChf)}</td>
+              <td class="r ${cls(g.pnlPct)}">${pct(g.pnlPct)}</td>
+              <td class="r">${by === 'depot' ? `<button class="btn small" data-edit="${esc(g.key)}">Bearbeiten</button>` : ''}</td>
+            </tr>`;
+          })
+          .join('')}</tbody>
+      </table></div>
+    </section>`;
+  };
+  main.innerHTML = `
+    <section class="card">
+      <div class="row-between"><h2>Depots</h2><button class="btn primary small" id="add">Neues Depot</button></div>
+      <p class="muted">Jedes Depot hat einen Namen, eine Bank und einen Zweck (z.B. «Langfristig», «Rohstoffe», «Spekulativ»). So kannst du nach Depot, nach Bank oder nach Zweck filtern und summieren. Ein Klick auf einen Namen öffnet die Übersicht mit diesem Filter. Positionen verschiebst du in ein anderes Depot über <em>Titel anklicken → Korrigieren → Depot</em>.</p>
+    </section>
+    ${table('depot', 'Nach Depot')}
+    ${multiDepot() ? table('bank', 'Nach Bank') + table('purpose', 'Nach Zweck / Strategie') : ''}`;
+  document.getElementById('add').onclick = () => openDepot(null);
+  main.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => openDepot(b.dataset.edit)));
+  main.querySelectorAll('[data-view]').forEach(
+    (a) =>
+      (a.onclick = () => {
+        setView(JSON.parse(a.dataset.view));
+      }),
+  );
+}
+
+function openDepot(id) {
+  const d = store.data;
+  const dp = id ? d.depot.depots.find((x) => x.id === id) : null;
+  const count = dp ? d.depot.positions.filter((p) => p.depotId === id).length : 0;
+  const purposes = [...new Set(d.depot.depots.map((x) => x.purpose).filter(Boolean))];
+  const banks = [...new Set([...BANKS, ...d.depot.depots.map((x) => x.bank).filter(Boolean)])];
+  const dlg = modal(`
+    <h2>${dp ? `Depot «${esc(dp.name)}» bearbeiten` : 'Neues Depot'}</h2>
+    <form class="form">
+      <label>Name<input name="name" required value="${esc(dp?.name || '')}" placeholder="z.B. Swissquote Langfristig"></label>
+      <div class="grid2">
+        <label>Bank<input name="bank" list="banklist" value="${esc(dp?.bank || '')}" placeholder="z.B. Swissquote"></label>
+        <label>Zweck / Strategie<input name="purpose" list="purposelist" value="${esc(dp?.purpose || '')}" placeholder="z.B. Langfristig, Rohstoffe, Spekulativ"></label>
+      </div>
+      <datalist id="banklist">${banks.map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
+      <datalist id="purposelist">${purposes.map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
+      <label>Notiz<input name="note" value="${esc(dp?.note || '')}"></label>
+      <p class="row-between">
+        ${dp ? `<button type="button" class="btn danger" data-act="del" ${count || d.depot.depots.length === 1 ? 'disabled title="Nur leere Depots lassen sich löschen; das letzte Depot bleibt."' : ''}>Depot löschen</button>` : '<span></span>'}
+        <button class="btn primary">Speichern</button>
+      </p>
+      ${dp && count ? `<p class="muted small">Dieses Depot enthält ${count} Positionen. Löschen geht erst, wenn es leer ist.</p>` : ''}
+    </form>`);
+  const form = dlg.querySelector('form');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const f = formData(form);
+    const item = { id: dp?.id || newId('d'), name: f.name, bank: f.bank, purpose: f.purpose, note: f.note };
+    busy(form.querySelector('.primary'), () =>
+      store.mutate((data) => {
+        if (data.depot.depots.some((x) => x.id !== item.id && x.name.toLowerCase() === item.name.toLowerCase())) throw new Error('Es gibt schon ein Depot mit diesem Namen.');
+        const i = data.depot.depots.findIndex((x) => x.id === item.id);
+        if (i >= 0) data.depot.depots[i] = { ...data.depot.depots[i], ...item };
+        else data.depot.depots.push(item);
+        data.depot.updatedAt = new Date().toISOString();
+        data.journal.entries.push({ id: newId('j'), kind: 'depot_change', date: todayIso(), at: new Date().toISOString(), action: i >= 0 ? 'geändert' : 'neu', depotId: item.id, summary: [item.name, item.bank, item.purpose].filter(Boolean).join(' · ') });
+      }, `Depot ${dp ? 'geändert' : 'neu'}: ${item.name}`),
+    ).then(() => {
+      dlg.close();
+      render();
+    }, () => {});
+  };
+  const del = dlg.querySelector('[data-act=del]');
+  if (del && !del.disabled)
+    del.onclick = () => {
+      if (!confirm(`Depot «${dp.name}» löschen?`)) return;
+      busy(del, () =>
+        store.mutate((data) => {
+          if (data.depot.positions.some((p) => p.depotId === id)) throw new Error('Das Depot enthält noch Positionen.');
+          data.depot.depots = data.depot.depots.filter((x) => x.id !== id);
+          for (const r of data.rules.rules) if (r.scope?.depotIds) r.scope.depotIds = r.scope.depotIds.filter((x) => x !== id);
+          data.journal.entries.push({ id: newId('j'), kind: 'depot_change', date: todayIso(), at: new Date().toISOString(), action: 'gelöscht', depotId: id, summary: dp.name });
+        }, `Depot gelöscht: ${dp.name}`),
+      ).then(() => {
+        dlg.close();
+        render();
+      }, () => {});
+    };
 }
 
 // ---------- Watchlist ----------
@@ -558,7 +765,7 @@ function viewRules() {
                   .map(
                     (r) => `<li class="${r.enabled ? '' : 'off'}">
                 <label class="switch" title="ein/aus"><input type="checkbox" data-toggle="${esc(r.id)}" ${r.enabled ? 'checked' : ''}><span></span></label>
-                <div class="grow"><strong>${esc(RULE_TYPES[r.type].label)}</strong><br>${esc(describeRule(r))}${r.note ? `<br><small class="muted">${esc(r.note)}</small>` : ''}</div>
+                <div class="grow"><strong>${esc(RULE_TYPES[r.type].label)}</strong><br>${esc(describeRule(r, depots()))}${r.note ? `<br><small class="muted">${esc(r.note)}</small>` : ''}</div>
                 <button class="btn small" data-edit="${esc(r.id)}">Bearbeiten</button>
               </li>`,
                   )
@@ -590,7 +797,7 @@ function viewRules() {
 function logRuleChange(data, action, before, after) {
   const now = new Date().toISOString();
   data.rules.updatedAt = now;
-  data.journal.entries.push({ id: newId('j'), kind: 'rule_change', date: todayIso(), at: now, action, ruleId: (after || before).id, summary: describeRule(after || before), before: before || null, after: after || null });
+  data.journal.entries.push({ id: newId('j'), kind: 'rule_change', date: todayIso(), at: now, action, ruleId: (after || before).id, summary: describeRule(after || before, store.data?.depot?.depots), before: before || null, after: after || null });
 }
 
 function paramInput(p, value) {
@@ -600,40 +807,59 @@ function paramInput(p, value) {
   return `<label>${esc(p.label)}<input name="p_${p.key}" type="number" step="${p.step || 'any'}" ${p.min != null ? `min="${p.min}"` : ''} ${p.max != null ? `max="${p.max}"` : ''} value="${esc(v)}"></label>`;
 }
 
-function openRule(id) {
+/**
+ * Regel-Dialog. preset: Vorschlag (z.B. aus dem Chat) als Vorlage für eine neue Regel
+ * oder als Änderung der Regel id. onSaved(rule) wird nach dem Speichern aufgerufen.
+ */
+function openRule(id, { preset = null, source = null, onSaved = null } = {}) {
   const d = store.data;
-  const r = id ? d.rules.rules.find((x) => x.id === id) : null;
+  const existing = id ? d.rules.rules.find((x) => x.id === id) : null;
+  const r = preset ? { ...(existing || {}), ...preset, id: existing?.id, enabled: existing ? existing.enabled : true } : existing;
+  const isEdit = !!existing;
   const typeOpts = Object.entries(GROUPS)
     .map(([g, gl]) => `<optgroup label="${gl}">${Object.entries(RULE_TYPES).filter(([, t]) => t.group === g).map(([k, t]) => `<option value="${k}" ${r?.type === k ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</optgroup>`)
     .join('');
   const syms = symbolsAll();
+  for (const sym of r?.scope?.symbols || []) if (!syms.some((x) => x.symbol === sym)) syms.push({ symbol: sym });
+  const dIds = r?.scope?.depotIds || [];
   const dlg = modal(`
-    <h2>${r ? 'Regel bearbeiten' : 'Neue Regel'}</h2>
+    <h2>${isEdit ? 'Regel bearbeiten' : 'Neue Regel'}</h2>
+    ${source ? `<p class="note">${esc(source)}</p>` : ''}
     <form class="form">
-      <label>Regeltyp<select name="type" ${r ? 'disabled' : ''}>${typeOpts}</select></label>
+      <label>Regeltyp<select name="type" ${isEdit ? 'disabled' : ''}>${typeOpts}</select></label>
       <p class="hint typehelp"></p>
       <div class="params grid2"></div>
       <fieldset><legend>Gilt für</legend>
-        <div class="radios"><label><input type="radio" name="scopeAll" value="all" ${!r || r.scope.all ? 'checked' : ''}> alle Titel</label><label><input type="radio" name="scopeAll" value="some" ${r && !r.scope.all ? 'checked' : ''}> ausgewählte Titel</label></div>
-        <div class="symbols">${syms.map((s) => `<label class="tag"><input type="checkbox" data-multi="1" name="symbols" value="${esc(s.symbol)}" ${r?.scope.symbols?.includes(s.symbol) ? 'checked' : ''}> ${esc(s.symbol)}</label>`).join('')}</div>
+        <div class="radios"><label><input type="radio" name="scopeAll" value="all" ${!r || r.scope?.all ? 'checked' : ''}> alle Titel</label><label><input type="radio" name="scopeAll" value="some" ${r && !r.scope?.all ? 'checked' : ''}> ausgewählte Titel</label></div>
+        <div class="symbols">${syms.map((s) => `<label class="tag"><input type="checkbox" data-multi="1" name="symbols" value="${esc(s.symbol)}" ${r?.scope?.symbols?.includes(s.symbol) ? 'checked' : ''}> ${esc(s.symbol)}</label>`).join('')}</div>
+        ${
+          multiDepot()
+            ? `<div class="radios depotradios"><label><input type="radio" name="depotAll" value="all" ${dIds.length ? '' : 'checked'}> in allen Depots und auf der Watchlist</label><label><input type="radio" name="depotAll" value="some" ${dIds.length ? 'checked' : ''}> nur in ausgewählten Depots</label></div>
+               <div class="symbols depots">${depots().map((x) => `<label class="tag"><input type="checkbox" data-multi="1" name="depotIds" value="${esc(x.id)}" ${dIds.includes(x.id) ? 'checked' : ''}> ${esc(x.name)}</label>`).join('')}</div>`
+            : ''
+        }
       </fieldset>
       <label>Begründung (warum diese Regel?)<textarea name="note" rows="2">${esc(r?.note || '')}</textarea></label>
       <div class="errors"></div>
-      <p class="row-between">${r ? '<button type="button" class="btn danger" data-act="del">Löschen</button>' : '<span></span>'}<button class="btn primary">Speichern</button></p>
+      <p class="row-between">${isEdit && !preset ? '<button type="button" class="btn danger" data-act="del">Löschen</button>' : '<span></span>'}<button class="btn primary">Speichern</button></p>
     </form>`, { wide: true });
   const form = dlg.querySelector('form');
   const typeSel = form.elements.type;
   const drawParams = () => {
     const t = RULE_TYPES[typeSel.value];
     form.querySelector('.typehelp').textContent = t.help;
-    form.querySelector('.params').innerHTML = t.params.map((p) => paramInput(p, r && r.type === typeSel.value ? r.params[p.key] : undefined)).join('');
+    form.querySelector('.params').innerHTML = t.params.map((p) => paramInput(p, r && r.type === typeSel.value ? r.params?.[p.key] : undefined)).join('');
     if (t.needsSymbols) form.querySelector('[name=scopeAll][value=some]').checked = true;
     else if (!r) form.querySelector('[name=scopeAll][value=all]').checked = true;
     drawScope();
   };
-  const drawScope = () => (form.querySelector('.symbols').hidden = form.querySelector('[name=scopeAll]:checked').value === 'all');
+  const drawScope = () => {
+    form.querySelector('.symbols').hidden = form.querySelector('[name=scopeAll]:checked').value === 'all';
+    const dsel = form.querySelector('[name=depotAll]:checked');
+    if (dsel) form.querySelector('.symbols.depots').hidden = dsel.value === 'all';
+  };
   typeSel.onchange = drawParams;
-  form.querySelectorAll('[name=scopeAll]').forEach((x) => (x.onchange = drawScope));
+  form.querySelectorAll('[name=scopeAll],[name=depotAll]').forEach((x) => (x.onchange = drawScope));
   drawParams();
 
   form.onsubmit = (e) => {
@@ -647,14 +873,17 @@ function openRule(id) {
       params[p.key] = p.type === 'number' ? (raw === '' ? null : Number(raw)) : p.type === 'steps' ? parseSteps(raw) : raw;
     }
     const now = new Date().toISOString();
+    const scope = f.scopeAll === 'all' ? { all: true } : { symbols: f.symbols || [] };
+    if (f.depotAll === 'some') scope.depotIds = f.depotIds || [];
     const rule = {
-      id: r?.id || newId('r'),
+      id: existing?.id || newId('r'),
       type,
-      enabled: r ? r.enabled : true,
-      scope: f.scopeAll === 'all' ? { all: true } : { symbols: f.symbols || [] },
+      enabled: existing ? existing.enabled : true,
+      scope,
       params,
       note: f.note,
-      createdAt: r?.createdAt || now,
+      ...(source ? { origin: 'chat' } : {}),
+      createdAt: existing?.createdAt || now,
       updatedAt: now,
     };
     const errs = validateRule(rule);
@@ -668,12 +897,13 @@ function openRule(id) {
         const before = i >= 0 ? data.rules.rules[i] : null;
         if (i >= 0) data.rules.rules[i] = rule;
         else data.rules.rules.push(rule);
-        logRuleChange(data, before ? 'geändert' : 'neu', before, rule);
-      }, `Regel ${r ? 'geändert' : 'neu'}: ${def.label}`),
+        logRuleChange(data, (before ? 'geändert' : 'neu') + (source ? ' (Vorschlag aus dem Chat)' : ''), before, rule);
+      }, `Regel ${existing ? 'geändert' : 'neu'}: ${def.label}`),
     ).then(() => {
       dlg.close();
       toast('Regel gespeichert. Sie gilt ab dem nächsten Prüflauf.');
-      render();
+      if (onSaved) onSaved(rule);
+      else render();
     }, () => {});
   };
   const del = dlg.querySelector('[data-act=del]');
@@ -700,7 +930,7 @@ function viewJournal() {
   const entries = [...d.journal.entries].sort((a, b) => (b.at || b.date).localeCompare(a.at || a.date));
   const filter = sessionStorage.getItem('journalFilter') || 'all';
   const shown = entries.filter((e) => filter === 'all' || e.kind === filter);
-  const label = { trade: 'Trade', rule_change: 'Regel', correction: 'Korrektur', note: 'Notiz' };
+  const label = { trade: 'Trade', rule_change: 'Regel', correction: 'Korrektur', depot_change: 'Depot', note: 'Notiz' };
   main.innerHTML = `
     <section class="card">
       <div class="row-between"><h2>Journal</h2><button class="btn primary small" id="trade">Trade erfassen</button></div>
@@ -715,9 +945,11 @@ function viewJournal() {
                   ${typeof e.realizedChf === 'number' ? ` · realisiert <span class="${cls(e.realizedChf)}">CHF ${chf(e.realizedChf)}</span>` : ''}
                   ${e.ruleBreak ? ' <span class="chip st-triggered">Regelbruch</span>' : ` <span class="chip st-none">Regel: ${esc(e.ruleText || '')}</span>`}
                   <br><small class="muted">These gültig: ${esc(e.checklist?.thesisValid)} · Ausstieg: ${esc(e.checklist?.exitPlan)} · Stimmung: ${esc(e.checklist?.mood)} · Grund: ${esc(e.checklist?.reason)}</small>`;
+                else if (e.kind === 'depot_change') body = `Depot ${esc(e.action)}: <strong>${esc(e.summary)}</strong>`;
                 else if (e.kind === 'rule_change') body = `Regel ${esc(e.action)}: ${esc(e.summary)}`;
                 else if (e.kind === 'correction') body = `Korrektur <strong>${esc(e.symbol)}</strong>: ${esc(e.reason)}${e.after ? ` · neu ${num(e.after.shares, 0)} Stück, Einstand ${num(e.after.costPrice)}` : ' · Position entfernt'}`;
                 else body = esc(e.text || '');
+                if (multiDepot() && e.depotId) body += ` <span class="chip">${esc(depotName(e.depotId))}</span>`;
                 return `<li><span class="when">${date(e.date)}</span><span class="chip">${label[e.kind] || e.kind}</span><div>${body}</div></li>`;
               })
               .join('')}</ul>`
@@ -774,10 +1006,12 @@ function viewSettings() {
         <p class="row-between"><button type="button" class="btn danger" id="forget">Schlüssel vergessen</button><button class="btn primary">Speichern und verbinden</button></p>
       </form>
     </section>
+    <section class="card" id="chatsettings"></section>
     <section class="card">
       <h2>Über diese Version</h2>
-      <p class="muted">MarketApp Version 1. Die App entscheidet nichts und gibt keine Anlageempfehlung; sie zeigt nur, was deine eigenen Regeln verlangen.</p>
+      <p class="muted">MarketApp Version 1.1. Die App entscheidet nichts und gibt keine Anlageempfehlung; sie zeigt nur, was deine eigenen Regeln verlangen.</p>
     </section>`;
+  viewChatSettings(document.getElementById('chatsettings'));
   const form = document.getElementById('f');
   form.onsubmit = async (e) => {
     e.preventDefault();
