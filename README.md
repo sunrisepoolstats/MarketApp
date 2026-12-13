@@ -9,16 +9,18 @@ Die App entscheidet nichts und gibt keine Anlageempfehlung. Sie macht nur sichtb
 | Teil | Ort | Inhalt |
 | --- | --- | --- |
 | App | dieses Repository (öffentlich, GitHub Pages) | nur Programmcode, keine Daten |
-| Daten | privates Daten-Repository | `depot.json`, `watchlist.json`, `rules.json`, `journal.json`, Kurse, Signale |
+| Daten | privates Daten-Repository | `depot.json`, `watchlist.json`, `rules.json`, `journal.json`, Kurse, Signale, Chats (`chats/`) |
 | Täglicher Prüflauf | GitHub Action im Daten-Repository | holt Kurse, prüft Regeln, schickt Push über ntfy |
 
 Die App im Browser liest und schreibt das Daten-Repository mit einem persönlichen Zugriffsschlüssel (fine-grained token), der nur für dieses eine Repository gilt und nur im Browser gespeichert wird.
 
 Einrichtung Schritt für Schritt: [docs/ANLEITUNG.md](docs/ANLEITUNG.md)
 
-## Funktionen (Version 1)
+## Funktionen (Version 1.1)
 
-- **Übersicht:** Depotwert in CHF, Gewinn/Verlust in Originalwährung und CHF, Gewicht pro Titel, Status pro Titel (*nichts tun*, *beobachten*, *Regel ausgelöst*).
+- **Übersicht:** Depotwert in CHF, Gewinn/Verlust in Originalwährung und CHF, Gewicht pro Titel, Status pro Titel (*nichts tun*, *beobachten*, *Regel ausgelöst*). Ansicht wählbar: alle Depots, ein Depot, eine Bank oder ein Zweck.
+- **Mehrere Depots:** jedes Depot hat Name, Bank und Zweck/Strategie; Summen nach Depot, Bank und Zweck. Derselbe Titel kann in mehreren Depots liegen (getrennte Positionen). Regeln lassen sich auf einzelne Depots beschränken.
+- **Chat mit Claude:** *Analyse* (Depot, Titel, aktuelle Nachrichten mit Websuche und Quellen) und *Regel-Assistent* (übersetzt die eigene Strategie in Regeln). Der Chat schlägt Regeln nur vor; gespeichert wird erst nach Bestätigung. Der Claude-Schlüssel bleibt im Browser.
 - **Watchlist:** Titel mit Kaufgrund und Einstiegsmarke.
 - **Regel-Editor:** feste Regeltypen in vier Gruppen (Kauf, Nachkauf, Verkauf, Depot). Änderungen gelten ab dem nächsten Prüflauf und werden im Journal protokolliert.
 - **Trade erfassen mit Checkliste:** auslösende Regel, These, Positionsgrösse danach, Ausstieg, Stimmung, Grund. Trades ohne Regel werden als *Regelbruch* markiert. Stückzahl und Einstand werden aus dem Trade nachgeführt.
@@ -51,5 +53,11 @@ npm test                 # Tests der Regel- und Depotlogik und des Prüflaufs
 npm run serve            # App lokal unter http://localhost:8080
 node check/run.mjs --data ../marketapp-data --dry-run   # Prüflauf ohne Push
 ```
+
+Das Anthropic-SDK liegt gebündelt in `js/vendor/anthropic-sdk.js` (neu erzeugen mit `sh scripts/build-sdk.sh`). Der Chat (`js/chat.js`) nutzt Claude Opus 5.5 mit adaptivem Denken, Websuche (`web_search_20260318`) und dem eigenen Werkzeug `propose_rule`, das Regeln im Format von `rules.json` vorschlägt. Gesprächsverläufe werden nur angehängt, nie umgeschrieben, und Systemtext samt Datenstand wird pro Gespräch eingefroren.
+
+### Datenformat mehrere Depots
+
+`depot.json`: `{ depots: [{ id, name, bank, purpose, note }], positions: [{ ..., depotId }] }`. Ältere Dateien ohne `depots` werden beim Laden ins Depot «Hauptdepot» (`d_haupt`) übernommen (`normalizeDepot`). Regeln: `scope.depotIds` (optional). Höchstkurs für den Trailing-Stop in `state.json` pro `depotId/Titel`.
 
 Die Kursquelle liegt in `check/sources/`. Jede Quelle exportiert `fetchDaily(symbol)` und `fetchFxToChf(currency)`; gewählt wird sie mit der Umgebungsvariable `PRICE_SOURCE` (Standard `yahoo`).

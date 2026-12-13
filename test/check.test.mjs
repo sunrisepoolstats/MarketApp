@@ -58,7 +58,7 @@ test('Prüflauf schreibt Kurse, Signale und Zustand und meldet nur Neues', () =>
   assert.equal(signals.items.find((i) => i.symbol === 'MISS').noPrice, true);
   assert.equal(signals.items.find((i) => i.symbol === 'SPIN').status, 'none');
   assert.ok(signals.items.find((i) => i.symbol === 'DWN').signals.some((s) => s.ruleType === 'stop_loss'));
-  assert.ok(state.highSinceBuy.UPX.high > 0);
+  assert.ok(state.highSinceBuy["d_haupt/UPX"].high > 0);
   assert.match(out1, /Regeln ausgelöst/);
   assert.match(out1, /UPX: Nachkauf – Kurs unter Einstand/);
   assert.doesNotMatch(out1.split('\n').filter((l) => l.startsWith('Neu:')).join('\n'), /\d+\.\d+/, 'Meldung ohne Beträge');

@@ -10,6 +10,8 @@ Diese Anleitung führt einmalig durch die Einrichtung. Du brauchst dafür etwa 2
 4. Zugriffsschlüssel erstellen
 5. App öffnen und verbinden
 6. Regeln erfassen
+7. Chat mit Claude einrichten (optional, für Analyse und Regel-Assistent)
+8. Depots aufteilen (optional)
 
 ---
 
@@ -73,6 +75,58 @@ Unter **Regeln** legst du deine Strategie fest, zum Beispiel:
 
 Regeln gelten ab dem nächsten Prüflauf. Jede Änderung steht im Journal.
 
+Hast du mehrere Depots (Schritt 8), kannst du eine Regel auf einzelne Depots beschränken, z.B. einen engeren Stop-Loss nur im spekulativen Depot.
+
+Lieber im Gespräch? Der **Regel-Assistent** im Chat (Schritt 7) fragt nach deiner Strategie und schlägt passende Regeln vor. Gespeichert wird nur, was du mit **Übernehmen** bestätigst.
+
+## 7. Chat mit Claude einrichten
+
+Der Chat hat zwei Arten von Gesprächen:
+
+- **Analyse:** Fragen zu deinem Depot, zu einzelnen Titeln und zu aktuellen Nachrichten. Der Chat sucht bei Bedarf im Web und zeigt seine Quellen.
+- **Regel-Assistent:** Du beschreibst in eigenen Worten, wie du handeln willst. Der Assistent fragt nach und schlägt Regeln vor. Jeder Vorschlag erscheint als Karte mit **Übernehmen**, **Anpassen** oder **Verwerfen**.
+
+Der Chat entscheidet nichts und ändert nichts ohne dich. Der tägliche Prüflauf rechnet weiterhin nur mit deinen gespeicherten Regeln.
+
+Dafür brauchst du einen eigenen Schlüssel für die Claude-Schnittstelle von Anthropic. Das ist ein separates Konto, nicht dein Claude-Abo. Abgerechnet wird nach Verbrauch.
+
+**Konto und Guthaben**
+
+1. Öffne <https://platform.claude.com/> und melde dich an oder erstelle ein Konto (mit deiner E-Mail-Adresse).
+2. Unter **Settings → Billing** eine Zahlungsmethode hinterlegen und Guthaben kaufen. Für den Anfang reichen 5 bis 10 US-Dollar gut.
+3. Empfohlen: unter **Settings → Limits** eine Monatsgrenze setzen, z.B. 20 US-Dollar. Dann kann nie mehr verbraucht werden.
+
+**Schlüssel erstellen**
+
+4. Öffne <https://platform.claude.com/keys/api-keys> und klicke **Create key**. Falls ein Fenster andere Verbindungsarten anbietet, wähle **Continue with an API key** (oder «Somewhere else»).
+5. Name: `MarketApp`. Ablauf (Expires): z.B. ein Jahr. Den Rest so lassen.
+6. Den Schlüssel (beginnt mit `sk-ant-`) sofort kopieren. Er wird nur einmal angezeigt.
+
+**In der App eintragen**
+
+7. In der App auf ⚙︎ (Einstellungen) gehen, im Abschnitt **Chat mit Claude** den Schlüssel einfügen und **Verbindung testen** klicken. Der Test kostet nichts.
+8. Auf dem Handy dasselbe, falls du den Chat auch dort nutzen willst.
+
+Der Schlüssel bleibt nur im Browser des jeweiligen Geräts und geht nur an Anthropic, nie in eines der Repositorys. Geht ein Gerät verloren: auf <https://platform.claude.com/keys/api-keys> den Schlüssel löschen und einen neuen erstellen.
+
+**Was der Chat sieht und was er kostet**
+
+- Beim Start eines Gesprächs bekommt der Chat deine Depots, Positionen, Kurse, Regeln, Watchlist und die letzten Journaleinträge. Diese Daten gehen dafür an Anthropic.
+- Eine Frage ohne Websuche kostet meist wenige Rappen, mit Websuche etwa 5 bis 20 Rappen (eine Websuche kostet 1 US-Cent plus das Lesen der Treffer). Jedes Gespräch zeigt oben seine bisherigen Kosten.
+- In den Einstellungen wählst du das Modell: **Claude Opus 5.5** (Standard, beste Qualität) oder **Claude Sonnet 5.5** (etwa halb so teuer). Dort legst du auch fest, wie viele Websuchen eine Antwort höchstens machen darf.
+- Gespräche werden im privaten Daten-Repository unter `chats/` gespeichert, damit du sie auf allen Geräten siehst.
+- Ein Gespräch arbeitet mit dem Datenstand von seinem Start. Nach neuen Trades oder einem neuen Prüflauf lohnt sich ein neues Gespräch.
+
+## 8. Depots aufteilen
+
+Am Anfang liegen alle Positionen im **Hauptdepot**. Unter **Depots** kannst du:
+
+1. Beim Hauptdepot **Bearbeiten** klicken und Bank und Zweck eintragen (z.B. «Swissquote», «Langfristig»).
+2. Mit **Neues Depot** weitere anlegen, z.B. «Migros Bank» mit Zweck «Rohstoffe». Der Zweck ist frei wählbar; gleiche Zwecke werden zusammengezählt.
+3. Positionen verschieben: in der Übersicht den Titel anklicken, **Korrigieren**, unter **Depot** das neue Depot wählen und als Grund z.B. «Liegt bei der Migros Bank» angeben.
+
+Danach zeigt die Übersicht oben eine **Ansicht**-Auswahl: alle Depots, ein einzelnes Depot, eine Bank oder ein Zweck. Unter **Depots** siehst du die Summen nach Depot, nach Bank und nach Zweck. Liegt derselbe Titel in zwei Depots, sind es zwei getrennte Positionen mit eigenem Einstand.
+
 ## Im Alltag
 
 - **Push kommt:** App öffnen, Signal ansehen, entscheiden. Wenn du handelst: zuerst bei der Bank ausführen, dann in der App **Trade erfassen** und die Checkliste ausfüllen. Stückzahl und Einstand werden automatisch nachgeführt.
@@ -88,4 +142,7 @@ Regeln gelten ab dem nächsten Prüflauf. Jede Änderung steht im Journal.
 | «Daten-Repository nicht gefunden» | Beim Schlüssel prüfen, ob **marketapp-data** ausgewählt und Contents auf «Read and write» steht |
 | Titel zeigt «kein Kurs» | Börsenkürzel prüfen: auf <https://finance.yahoo.com> den Titel suchen und das Kürzel mit Endung übernehmen (z.B. `.AX` Australien, `.TO` Toronto, `.L` London) |
 | Keine Push-Meldung | In ntfy denselben Kanalnamen wie im Secret `NTFY_TOPIC`? Push kommt nur, wenn eine Regel **neu** auslöst |
+| Chat: «Schlüssel ungültig» | Schlüssel auf platform.claude.com prüfen oder neu erstellen (Schritt 7) |
+| Chat: «Guthaben aufgebraucht» | Auf platform.claude.com unter Settings → Billing Guthaben aufladen |
+| Chat: «Websuche ausgeschaltet» | Auf platform.claude.com unter Settings → Capabilities die Websuche (Web search) einschalten, oder in den Einstellungen der App «Websuchen pro Antwort» auf 0 setzen |
 | Prüflauf rot | Im Daten-Repository unter **Actions** den Lauf öffnen und Claude die Fehlermeldung zeigen |

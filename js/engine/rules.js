@@ -5,14 +5,16 @@
 // {
 //   id: "r_...", type: "<Schlüssel aus RULE_TYPES>", enabled: true,
 //   scope: { all: true } | { symbols: ["AAPL", ...] },
+//          optional zusätzlich depotIds: ["d_...", ...] (nur Positionen in diesen
+//          Depots; Watchlist-Titel gehören zu keinem Depot und fallen dann weg),
 //   params: { ... je nach Regeltyp ... },
 //   note: "Begründung in eigenen Worten",
 //   createdAt: ISO, updatedAt: ISO
 // }
-// Das Format ist bewusst flach und vollständig beschrieben, damit später der
-// Strategie-Assistent (Version 1.1) Regeln in genau dieser Form vorschlagen kann.
+// Das Format ist bewusst flach und vollständig beschrieben, damit der
+// Regel-Assistent im Chat Regeln in genau dieser Form vorschlagen kann.
 
-import { valuate, tradesInMonth, lastBuyDate } from './portfolio.js';
+import { valuate, tradesInMonth, lastBuyDate, normalizeDepot, posKey } from './portfolio.js';
 
 /** Ab welchem Abstand zur Auslöseschwelle ein Titel auf "beobachten" springt. */
 export const NEAR = 0.05;
@@ -129,6 +131,8 @@ export function validateRule(rule) {
   const symbols = rule.scope?.symbols || [];
   if (def.needsSymbols && (rule.scope?.all || symbols.length === 0)) errors.push('Diese Regel braucht mindestens einen ausgewählten Titel.');
   if (!rule.scope?.all && symbols.length === 0) errors.push('Wähle «alle Titel» oder mindestens einen Titel.');
+  if (rule.scope?.depotIds && !Array.isArray(rule.scope.depotIds)) errors.push('Depotauswahl muss eine Liste sein.');
+  if (Array.isArray(rule.scope?.depotIds) && rule.scope.depotIds.length === 0) errors.push('Wähle «alle Depots» oder mindestens ein Depot.');
   for (const p of def.params) {
     const v = rule.params?.[p.key];
     if (p.type === 'steps') {
@@ -144,10 +148,15 @@ export function validateRule(rule) {
   return errors;
 }
 
-/** Kurze, lesbare Beschreibung einer Regel, z.B. für Liste, Journal und Push. */
-export function describeRule(rule) {
+/**
+ * Kurze, lesbare Beschreibung einer Regel, z.B. für Liste, Journal und Push.
+ * depots (optional): depot.depots, damit Depotnamen statt Ids erscheinen.
+ */
+export function describeRule(rule, depots = null) {
   const p = rule.params || {};
-  const scope = rule.scope?.all ? 'alle Titel' : (rule.scope?.symbols || []).join(', ');
+  let scope = rule.scope?.all ? 'alle Titel' : (rule.scope?.symbols || []).join(', ');
+  const dIds = rule.scope?.depotIds;
+  if (Array.isArray(dIds) && dIds.length) scope += ` in ${dIds.map((id) => depots?.find((x) => x.id === id)?.name || id).join(', ')}`;
   const fmt = (x) => String(x);
   let text;
   switch (rule.type) {
@@ -187,8 +196,11 @@ export function describeRule(rule) {
   return `${text} (${scope})`;
 }
 
-function appliesTo(rule, symbol) {
+/** Gilt die Regel für diesen Titel? depotId null = Watchlist (kein Depot). */
+export function appliesTo(rule, symbol, depotId = null) {
   if (!rule.enabled) return false;
+  const dIds = rule.scope?.depotIds;
+  if (Array.isArray(dIds) && dIds.length && !dIds.includes(depotId)) return false;
   if (rule.scope?.all) return true;
   return (rule.scope?.symbols || []).includes(symbol);
 }
@@ -202,15 +214,22 @@ const pct = (x) => `${(x * 100).toFixed(1)} %`;
  *   watchlist  watchlist.json
  *   rules      rules.json
  *   prices     prices/latest.json ({ quotes, fx })
- *   state      state.json ({ highSinceBuy: { SYM: { since, high } } })
+ *   state      state.json ({ highSinceBuy: { "depotId/SYM": { since, high } } })
  *   journal    journal.json
  *   today      YYYY-MM-DD
  * @returns {{ items: object[], depotNotes: string[] }}
  */
-export function evaluate({ depot, watchlist, rules, prices, state, journal, today }) {
+export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, journal, today }) {
+  const depot = normalizeDepot(rawDepot);
   const ruleList = rules?.rules || [];
   const quotes = prices?.quotes || {};
   const val = valuate(depot.positions, quotes, prices?.fx || {});
+  // Gewicht pro Titel innerhalb seines eigenen Depots (Depots können verschiedene Strategien haben)
+  const weightInDepot = new Map();
+  for (const dp of depot.depots) {
+    const v = valuate(depot.positions.filter((p) => p.depotId === dp.id), quotes, prices?.fx || {});
+    for (const r of v.rows) weightInDepot.set(posKey(r), r.weightPct);
+  }
   const items = [];
   const depotNotes = [];
 
@@ -221,12 +240,14 @@ export function evaluate({ depot, watchlist, rules, prices, state, journal, toda
 
   const evalSymbol = (symbol, kind, row, q, w) => {
     const signals = [];
-    const add = (rule, action, st, text, detail = '') => signals.push({ ruleId: rule?.id ?? null, ruleType: rule?.type ?? 'watchlist_entry', action, state: st, text, key: `${rule?.id ?? 'watch'}|${symbol}|${detail}` });
+    const depotId = row?.depotId ?? null;
+    const where = depotId ? `${depotId}/${symbol}` : symbol;
+    const add = (rule, action, st, text, detail = '') => signals.push({ ruleId: rule?.id ?? null, ruleType: rule?.type ?? 'watchlist_entry', action, state: st, text, key: `${rule?.id ?? 'watch'}|${where}|${detail}` });
     if (!q || q.close == null) return { signals, noPrice: true };
     const close = q.close;
 
     for (const rule of ruleList) {
-      if (!appliesTo(rule, symbol)) continue;
+      if (!appliesTo(rule, symbol, depotId)) continue;
       const p = rule.params || {};
       const def = RULE_TYPES[rule.type];
       if (!def) continue;
@@ -301,7 +322,7 @@ export function evaluate({ depot, watchlist, rules, prices, state, journal, toda
         }
         case 'trailing_stop': {
           if (kind !== 'position') break;
-          const high = Math.max(state?.highSinceBuy?.[symbol]?.high ?? 0, close);
+          const high = Math.max((state?.highSinceBuy?.[where] ?? state?.highSinceBuy?.[symbol])?.high ?? 0, close);
           const level = high * (1 - Number(p.pct) / 100);
           if (close <= level) add(rule, 'verkauf', 'triggered', `Trailing-Stop: ${pct(1 - close / high)} unter Höchstkurs ${round4(high)}`);
           else if (close <= level * (1 + NEAR)) add(rule, 'verkauf', 'near', `Nahe Trailing-Stop (Marke ${round4(level)})`);
@@ -323,15 +344,15 @@ export function evaluate({ depot, watchlist, rules, prices, state, journal, toda
     const buyish = signals.filter((s) => s.action === 'kauf' || s.action === 'nachkauf');
     if (buyish.length) {
       const blocks = [];
-      const gap = ruleList.find((r) => r.type === 'min_gap_days' && appliesTo(r, symbol));
+      const gap = ruleList.find((r) => r.type === 'min_gap_days' && appliesTo(r, symbol, depotId));
       if (gap) {
-        const last = lastBuyDate(journal || { entries: [] }, symbol);
+        const last = lastBuyDate(journal || { entries: [] }, symbol, depotId);
         if (last) {
           const days = Math.floor((Date.parse(today) - Date.parse(last)) / 86400000);
           if (days < Number(gap.params.days)) blocks.push(`letzter Kauf vor ${days} Tagen (Mindestabstand ${gap.params.days})`);
         }
       }
-      const mw = ruleList.find((r) => r.type === 'max_weight' && appliesTo(r, symbol));
+      const mw = ruleList.find((r) => r.type === 'max_weight' && appliesTo(r, symbol, depotId));
       if (mw && w != null && w >= Number(mw.params.pct)) blocks.push(`Gewicht bereits ${w.toFixed(1)} % (max. ${mw.params.pct} %)`);
       if (tradeLimitReached) blocks.push('Monatslimit an Trades erreicht');
       if (blocks.length) for (const s of buyish) s.blockedBy = blocks.join('; ');
@@ -339,9 +360,10 @@ export function evaluate({ depot, watchlist, rules, prices, state, journal, toda
     return { signals };
   };
 
+  const depotName = new Map(depot.depots.map((x) => [x.id, x.name]));
   for (const row of val.rows) {
-    const { signals, noPrice } = evalSymbol(row.symbol, 'position', row, quotes[row.symbol], row.weightPct);
-    items.push({ symbol: row.symbol, name: row.name, kind: 'position', status: statusOf(signals), signals, noPrice: !!noPrice });
+    const { signals, noPrice } = evalSymbol(row.symbol, 'position', row, quotes[row.symbol], weightInDepot.get(posKey(row)));
+    items.push({ symbol: row.symbol, name: row.name, kind: 'position', depotId: row.depotId, depotName: depotName.get(row.depotId), status: statusOf(signals), signals, noPrice: !!noPrice });
   }
   for (const wl of watchlist?.items || []) {
     if (depot.positions.some((p) => p.symbol === wl.symbol)) continue;
