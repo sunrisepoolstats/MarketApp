@@ -12,7 +12,7 @@ const ROUTES = {
   watchlist: viewWatchlist,
   depots: viewDepots,
   regeln: viewRules,
-  chat: () => viewChat(main, { openRule, logRuleChange, render }),
+  chat: () => viewChat(main, { openRule, logRuleChange, render, scan: () => scanTransfer(applyTransfer) }),
   journal: viewJournal,
   auswertung: viewStats,
   einstellungen: viewSettings,
@@ -1021,6 +1021,10 @@ async function applyTransfer(payload) {
 function viewSettings() {
   const s = loadSettings();
   main.innerHTML = `
+    <section class="card scancard">
+      <div class="row-between"><div><h2>Schlüssel vom Computer holen</h2><p class="muted">Am Computer unter ⚙︎ «Auf ein anderes Gerät übertragen» den QR-Code anzeigen, dann hier scannen. Die Kamera öffnet sich direkt in der App, du brauchst keine andere App.</p></div>
+      <button class="btn primary" id="tscan2">QR-Code scannen</button></div>
+    </section>
     <section class="card">
       <h2>Verbindung zum Daten-Repository</h2>
       <p class="muted">Der Zugriffsschlüssel wird nur in diesem Browser gespeichert und nur an GitHub geschickt. Auf einem fremden Gerät nach Gebrauch «Schlüssel vergessen» wählen.</p>
@@ -1049,6 +1053,7 @@ function viewSettings() {
     </section>`;
   viewChatSettings(document.getElementById('chatsettings'));
   document.getElementById('tscan').onclick = () => scanTransfer(applyTransfer);
+  document.getElementById('tscan2').onclick = () => scanTransfer(applyTransfer);
   document.getElementById('tf').onsubmit = (e) => {
     e.preventDefault();
     const f = formData(e.target);

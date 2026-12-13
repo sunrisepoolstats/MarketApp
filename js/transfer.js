@@ -112,7 +112,7 @@ export async function showTransfer(payload, labels) {
 export function scanTransfer(onData) {
   const dlg = modal(`
     <h2>Schlüssel vom Computer übernehmen</h2>
-    <p class="muted">Am Computer unter ⚙︎ <strong>Auf das Handy übertragen</strong> wählen. Dann hier die Kamera auf den QR-Code richten.</p>
+    <p class="muted">Am Computer unter ⚙︎ <strong>Auf ein anderes Gerät übertragen</strong> → <strong>QR-Code anzeigen</strong> wählen. Dann hier die Kamera auf den QR-Code richten.</p>
     <div class="scanbox"><video playsinline muted></video><p class="scanstatus muted">Kamera wird gestartet …</p></div>
     <details class="small"><summary>Ohne Kamera: Text einfügen</summary><textarea class="pasted" rows="3" placeholder="MA1.…"></textarea><button type="button" class="btn small usepaste">Weiter</button></details>
     <form class="form codeform" hidden>
@@ -184,7 +184,10 @@ export function scanTransfer(onData) {
       status.textContent = 'Kamera auf den QR-Code richten …';
       tick();
     } catch (e) {
-      status.textContent = 'Die Kamera lässt sich nicht öffnen. Erlaube den Kamerazugriff für diese Seite in den Browser-Einstellungen, oder füge den Text unten ein.';
+      const denied = e?.name === 'NotAllowedError';
+      status.textContent = denied
+        ? 'Der Kamerazugriff ist blockiert. iPhone: Einstellungen → Safari → Kamera → «Fragen» oder «Erlauben». Android/Chrome: auf das Schloss links neben der Adresse tippen → Berechtigungen → Kamera erlauben. Dann nochmals «QR-Code scannen».'
+        : 'Die Kamera lässt sich nicht öffnen. Bitte die Seite neu laden und nochmals versuchen, oder den Text unten einfügen.';
     }
   })();
 

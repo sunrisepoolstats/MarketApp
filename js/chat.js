@@ -708,7 +708,11 @@ export async function viewChat(main, ctx) {
       <ol>
         <li>Schlüssel erstellen: Anleitung <a href="https://github.com/sunrisepoolstats/MarketApp/blob/main/docs/ANLEITUNG.md#7-chat-mit-claude-einrichten" target="_blank" rel="noopener">Schritt 7</a>.</li>
         <li>Unter <a href="#/einstellungen">Einstellungen</a> im Abschnitt «Chat mit Claude» einfügen und «Verbindung testen» klicken.</li>
-      </ol>`;
+      </ol>
+      <div class="modecard"><h3>Schlüssel schon auf dem Computer eingetragen?</h3>
+        <p>Dann musst du hier nichts abtippen. Am Computer unter ⚙︎ «Auf ein anderes Gerät übertragen» den QR-Code anzeigen und hier scannen. Die Kamera öffnet sich direkt in der App.</p>
+        <button class="btn primary" data-scan>QR-Code scannen</button></div>`;
+    pane.querySelector('[data-scan]').onclick = () => ctx.scan();
     return;
   }
 
