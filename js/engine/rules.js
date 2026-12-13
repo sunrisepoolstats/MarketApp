@@ -1,0 +1,372 @@
+// Regeltypen und Regelprüfung. Wird vom Regel-Editor (Browser) und vom täglichen
+// Prüflauf (Node) gemeinsam verwendet, damit beide exakt gleich rechnen.
+//
+// Regelformat (rules.json -> rules[]):
+// {
+//   id: "r_...", type: "<Schlüssel aus RULE_TYPES>", enabled: true,
+//   scope: { all: true } | { symbols: ["AAPL", ...] },
+//   params: { ... je nach Regeltyp ... },
+//   note: "Begründung in eigenen Worten",
+//   createdAt: ISO, updatedAt: ISO
+// }
+// Das Format ist bewusst flach und vollständig beschrieben, damit später der
+// Strategie-Assistent (Version 1.1) Regeln in genau dieser Form vorschlagen kann.
+
+import { valuate, tradesInMonth, lastBuyDate } from './portfolio.js';
+
+/** Ab welchem Abstand zur Auslöseschwelle ein Titel auf "beobachten" springt. */
+export const NEAR = 0.05;
+
+export const GROUPS = {
+  kauf: 'Kauf',
+  nachkauf: 'Nachkauf',
+  verkauf: 'Verkauf',
+  depot: 'Depot',
+};
+
+export const STATUS_LABELS = {
+  none: 'nichts tun',
+  watch: 'beobachten',
+  triggered: 'Regel ausgelöst',
+};
+
+export const RULE_TYPES = {
+  price_level: {
+    group: 'kauf',
+    label: 'Kurs erreicht Marke',
+    help: 'Meldet sich, wenn der Schlusskurs eine feste Marke unter- oder überschreitet. Gilt nur für ausgewählte Titel, weil jede Marke zu einem Titel gehört.',
+    needsSymbols: true,
+    params: [
+      { key: 'level', label: 'Kursmarke (in Originalwährung)', type: 'number', min: 0, step: 'any', required: true },
+      { key: 'direction', label: 'Auslösen, wenn der Kurs', type: 'select', options: [['below', 'auf oder unter die Marke fällt'], ['above', 'auf oder über die Marke steigt']], default: 'below' },
+    ],
+  },
+  ma_cross: {
+    group: 'kauf',
+    label: 'Kurs kreuzt gleitenden Durchschnitt',
+    help: 'Meldet sich am Tag, an dem der Schlusskurs die 50- oder 200-Tage-Linie kreuzt.',
+    params: [
+      { key: 'period', label: 'Durchschnitt', type: 'select', options: [['50', '50 Tage'], ['200', '200 Tage']], default: '200' },
+      { key: 'direction', label: 'Richtung', type: 'select', options: [['up', 'von unten nach oben'], ['down', 'von oben nach unten']], default: 'up' },
+    ],
+  },
+  drawdown_from_high: {
+    group: 'kauf',
+    label: 'Rücksetzer vom Hoch',
+    help: 'Meldet sich, wenn der Kurs mindestens so viele Prozent unter dem 52-Wochen-Hoch liegt.',
+    params: [{ key: 'pct', label: 'Prozent unter dem 52-Wochen-Hoch', type: 'number', min: 1, max: 99, step: 'any', required: true, default: 20 }],
+  },
+  below_cost_steps: {
+    group: 'nachkauf',
+    label: 'Kurs unter Einstand (Stufen)',
+    help: 'Nachkauf in Tranchen, wenn der Kurs die Stufen unter deinem Einstandskurs erreicht. Gilt nur für Titel im Depot mit Einstand über 0.',
+    params: [
+      { key: 'steps', label: 'Stufen in % unter Einstand (z.B. 10, 20)', type: 'steps', required: true, default: '10, 20' },
+      { key: 'tranche', label: 'Tranchengrösse', type: 'number', min: 0, step: 'any', default: 500 },
+      { key: 'trancheUnit', label: 'Einheit der Tranche', type: 'select', options: [['chf', 'CHF'], ['shares', 'Stück']], default: 'chf' },
+    ],
+  },
+  min_gap_days: {
+    group: 'nachkauf',
+    label: 'Mindestabstand zwischen Käufen',
+    help: 'Sperrt Kauf- und Nachkaufsignale, solange der letzte Kauf desselben Titels (laut Journal) weniger Tage zurückliegt.',
+    constraint: true,
+    params: [{ key: 'days', label: 'Tage seit dem letzten Kauf', type: 'number', min: 1, step: 1, required: true, default: 30 }],
+  },
+  stop_loss: {
+    group: 'verkauf',
+    label: 'Stop-Loss',
+    help: 'Verkaufssignal, wenn der Kurs eine Prozentschwelle unter Einstand oder eine feste Marke erreicht.',
+    params: [
+      { key: 'mode', label: 'Art', type: 'select', options: [['pct', '% unter Einstand'], ['level', 'feste Kursmarke']], default: 'pct' },
+      { key: 'value', label: 'Wert (% oder Kurs in Originalwährung)', type: 'number', min: 0, step: 'any', required: true, default: 25 },
+    ],
+  },
+  take_profit: {
+    group: 'verkauf',
+    label: 'Gewinnziel',
+    help: 'Verkaufssignal, wenn der Kurs so viele Prozent über dem Einstand liegt; ganz oder als Teilverkauf.',
+    params: [
+      { key: 'pct', label: '% über Einstand', type: 'number', min: 1, step: 'any', required: true, default: 100 },
+      { key: 'sellPct', label: 'Davon verkaufen (% der Position)', type: 'number', min: 1, max: 100, step: 'any', default: 50 },
+    ],
+  },
+  trailing_stop: {
+    group: 'verkauf',
+    label: 'Trailing-Stop',
+    help: 'Verkaufssignal, wenn der Kurs so viele Prozent unter den höchsten Schlusskurs seit dem Kauf fällt.',
+    params: [{ key: 'pct', label: '% unter dem Höchstkurs seit Kauf', type: 'number', min: 1, max: 99, step: 'any', required: true, default: 20 }],
+  },
+  max_weight: {
+    group: 'depot',
+    label: 'Maximales Gewicht pro Titel',
+    help: 'Verkaufssignal bei Übergewichtung; sperrt ausserdem Käufe und Nachkäufe, die das Gewicht über die Grenze heben würden.',
+    params: [{ key: 'pct', label: '% des Depots pro Titel', type: 'number', min: 1, max: 100, step: 'any', required: true, default: 10 }],
+  },
+  max_trades_month: {
+    group: 'depot',
+    label: 'Maximale Anzahl Trades',
+    help: 'Sperrt Kauf- und Nachkaufsignale, sobald im laufenden Monat so viele Trades im Journal stehen. Verkaufssignale bleiben aktiv.',
+    constraint: true,
+    params: [{ key: 'count', label: 'Trades pro Monat', type: 'number', min: 1, step: 1, required: true, default: 4 }],
+  },
+};
+
+export function parseSteps(v) {
+  if (Array.isArray(v)) return v.map(Number).filter((x) => x > 0).sort((a, b) => a - b);
+  return String(v ?? '')
+    .split(/[,;\s]+/)
+    .map((s) => Math.abs(Number(s.replace('%', '').replace('−', '-'))))
+    .filter((x) => x > 0)
+    .sort((a, b) => a - b);
+}
+
+/** Prüft eine Regel auf Vollständigkeit. Gibt eine Liste von Fehlermeldungen zurück. */
+export function validateRule(rule) {
+  const errors = [];
+  const def = RULE_TYPES[rule.type];
+  if (!def) return [`Unbekannter Regeltyp: ${rule.type}`];
+  const symbols = rule.scope?.symbols || [];
+  if (def.needsSymbols && (rule.scope?.all || symbols.length === 0)) errors.push('Diese Regel braucht mindestens einen ausgewählten Titel.');
+  if (!rule.scope?.all && symbols.length === 0) errors.push('Wähle «alle Titel» oder mindestens einen Titel.');
+  for (const p of def.params) {
+    const v = rule.params?.[p.key];
+    if (p.type === 'steps') {
+      if (p.required && parseSteps(v).length === 0) errors.push(`${p.label}: mindestens eine Stufe angeben.`);
+    } else if (p.type === 'number') {
+      if (p.required && (v === '' || v == null || Number.isNaN(Number(v)))) errors.push(`${p.label}: Zahl fehlt.`);
+      else if (v !== '' && v != null) {
+        if (p.min != null && Number(v) < p.min) errors.push(`${p.label}: mindestens ${p.min}.`);
+        if (p.max != null && Number(v) > p.max) errors.push(`${p.label}: höchstens ${p.max}.`);
+      }
+    }
+  }
+  return errors;
+}
+
+/** Kurze, lesbare Beschreibung einer Regel, z.B. für Liste, Journal und Push. */
+export function describeRule(rule) {
+  const p = rule.params || {};
+  const scope = rule.scope?.all ? 'alle Titel' : (rule.scope?.symbols || []).join(', ');
+  const fmt = (x) => String(x);
+  let text;
+  switch (rule.type) {
+    case 'price_level':
+      text = `Kurs ${p.direction === 'above' ? 'steigt über' : 'fällt unter'} ${fmt(p.level)}`;
+      break;
+    case 'ma_cross':
+      text = `Kurs kreuzt ${p.period}-Tage-Linie ${p.direction === 'down' ? 'nach unten' : 'nach oben'}`;
+      break;
+    case 'drawdown_from_high':
+      text = `Kurs ${p.pct} % oder mehr unter 52-Wochen-Hoch`;
+      break;
+    case 'below_cost_steps':
+      text = `Nachkauf bei ${parseSteps(p.steps).map((s) => `−${s} %`).join(', ')} unter Einstand` + (p.tranche ? `, Tranche ${p.tranche} ${p.trancheUnit === 'shares' ? 'Stück' : 'CHF'}` : '');
+      break;
+    case 'min_gap_days':
+      text = `Mindestens ${p.days} Tage zwischen zwei Käufen`;
+      break;
+    case 'stop_loss':
+      text = p.mode === 'level' ? `Stop-Loss bei Kurs ${fmt(p.value)}` : `Stop-Loss ${p.value} % unter Einstand`;
+      break;
+    case 'take_profit':
+      text = `Gewinnziel +${p.pct} %, ${p.sellPct ?? 100} % verkaufen`;
+      break;
+    case 'trailing_stop':
+      text = `Trailing-Stop ${p.pct} % unter Höchstkurs seit Kauf`;
+      break;
+    case 'max_weight':
+      text = `Höchstens ${p.pct} % des Depots pro Titel`;
+      break;
+    case 'max_trades_month':
+      text = `Höchstens ${p.count} Trades pro Monat`;
+      break;
+    default:
+      text = rule.type;
+  }
+  return `${text} (${scope})`;
+}
+
+function appliesTo(rule, symbol) {
+  if (!rule.enabled) return false;
+  if (rule.scope?.all) return true;
+  return (rule.scope?.symbols || []).includes(symbol);
+}
+
+const pct = (x) => `${(x * 100).toFixed(1)} %`;
+
+/**
+ * Prüft alle Regeln für Depot und Watchlist.
+ * @param {object} input
+ *   depot      depot.json
+ *   watchlist  watchlist.json
+ *   rules      rules.json
+ *   prices     prices/latest.json ({ quotes, fx })
+ *   state      state.json ({ highSinceBuy: { SYM: { since, high } } })
+ *   journal    journal.json
+ *   today      YYYY-MM-DD
+ * @returns {{ items: object[], depotNotes: string[] }}
+ */
+export function evaluate({ depot, watchlist, rules, prices, state, journal, today }) {
+  const ruleList = rules?.rules || [];
+  const quotes = prices?.quotes || {};
+  const val = valuate(depot.positions, quotes, prices?.fx || {});
+  const items = [];
+  const depotNotes = [];
+
+  const monthTrades = tradesInMonth(journal || { entries: [] }, today);
+  const tradeLimit = ruleList.find((r) => r.enabled && r.type === 'max_trades_month');
+  const tradeLimitReached = tradeLimit && monthTrades >= Number(tradeLimit.params.count);
+  if (tradeLimitReached) depotNotes.push(`Monatslimit erreicht: ${monthTrades} von ${tradeLimit.params.count} Trades. Kauf- und Nachkaufsignale sind gesperrt.`);
+
+  const evalSymbol = (symbol, kind, row, q, w) => {
+    const signals = [];
+    const add = (rule, action, st, text, detail = '') => signals.push({ ruleId: rule?.id ?? null, ruleType: rule?.type ?? 'watchlist_entry', action, state: st, text, key: `${rule?.id ?? 'watch'}|${symbol}|${detail}` });
+    if (!q || q.close == null) return { signals, noPrice: true };
+    const close = q.close;
+
+    for (const rule of ruleList) {
+      if (!appliesTo(rule, symbol)) continue;
+      const p = rule.params || {};
+      const def = RULE_TYPES[rule.type];
+      if (!def) continue;
+      if (kind === 'watch' && def.group !== 'kauf') continue;
+
+      switch (rule.type) {
+        case 'price_level': {
+          const lvl = Number(p.level);
+          if (!(lvl > 0)) break;
+          const action = kind === 'position' && p.direction !== 'above' ? 'nachkauf' : 'kauf';
+          if (p.direction === 'above') {
+            if (close >= lvl) add(rule, action, 'triggered', `Kurs ${close} über Marke ${lvl}`);
+            else if (close >= lvl * (1 - NEAR)) add(rule, action, 'near', `Kurs ${close} nahe Marke ${lvl}`);
+          } else {
+            if (close <= lvl) add(rule, action, 'triggered', `Kurs ${close} unter Marke ${lvl}`);
+            else if (close <= lvl * (1 + NEAR)) add(rule, action, 'near', `Kurs ${close} nahe Marke ${lvl}`);
+          }
+          break;
+        }
+        case 'ma_cross': {
+          const per = String(p.period) === '50' ? 50 : 200;
+          const ma = q[`sma${per}`];
+          const prevMa = q[`prevSma${per}`];
+          if (ma == null || prevMa == null || q.prevClose == null) break;
+          const up = p.direction !== 'down';
+          const action = kind === 'position' ? (up ? 'nachkauf' : 'verkauf') : 'kauf';
+          const crossed = up ? q.prevClose < prevMa && close >= ma : q.prevClose > prevMa && close <= ma;
+          if (crossed) add(rule, action, 'triggered', `Kurs kreuzt ${per}-Tage-Linie ${up ? 'nach oben' : 'nach unten'}`, q.date);
+          else if (up ? close < ma && close >= ma * (1 - NEAR) : close > ma && close <= ma * (1 + NEAR)) add(rule, action, 'near', `Kurs nahe der ${per}-Tage-Linie`);
+          break;
+        }
+        case 'drawdown_from_high': {
+          if (!q.high52w) break;
+          const dd = 1 - close / q.high52w;
+          const th = Number(p.pct) / 100;
+          const action = kind === 'position' ? 'nachkauf' : 'kauf';
+          if (dd >= th) add(rule, action, 'triggered', `${pct(dd)} unter 52-Wochen-Hoch`);
+          else if (dd >= th - NEAR) add(rule, action, 'near', `${pct(dd)} unter 52-Wochen-Hoch (Schwelle ${p.pct} %)`);
+          break;
+        }
+        case 'below_cost_steps': {
+          if (kind !== 'position' || !(row.costPrice > 0)) break;
+          const drop = 1 - close / row.costPrice;
+          const steps = parseSteps(p.steps);
+          const reached = steps.filter((s) => drop >= s / 100);
+          const tr = p.tranche ? `, Tranche ${p.tranche} ${p.trancheUnit === 'shares' ? 'Stück' : 'CHF'}` : '';
+          if (reached.length) {
+            const s = reached.at(-1);
+            add(rule, 'nachkauf', 'triggered', `Stufe −${s} % unter Einstand erreicht (${pct(drop)})${tr}`, `step${s}`);
+          } else if (steps.length && drop >= steps[0] / 100 - NEAR) {
+            add(rule, 'nachkauf', 'near', `${pct(Math.max(drop, 0))} unter Einstand, erste Stufe −${steps[0]} %`);
+          }
+          break;
+        }
+        case 'stop_loss': {
+          if (kind !== 'position') break;
+          let level;
+          if (p.mode === 'level') level = Number(p.value);
+          else if (row.costPrice > 0) level = row.costPrice * (1 - Number(p.value) / 100);
+          if (!(level > 0)) break;
+          if (close <= level) add(rule, 'verkauf', 'triggered', `Stop-Loss erreicht (Marke ${round4(level)})`);
+          else if (close <= level * (1 + NEAR)) add(rule, 'verkauf', 'near', `Nahe Stop-Loss (Marke ${round4(level)})`);
+          break;
+        }
+        case 'take_profit': {
+          if (kind !== 'position' || !(row.costPrice > 0)) break;
+          const target = row.costPrice * (1 + Number(p.pct) / 100);
+          const part = Number(p.sellPct || 100) >= 100 ? 'ganz verkaufen' : `${p.sellPct} % verkaufen`;
+          if (close >= target) add(rule, 'verkauf', 'triggered', `Gewinnziel +${p.pct} % erreicht, ${part}`);
+          else if (close >= target * (1 - NEAR)) add(rule, 'verkauf', 'near', `Nahe Gewinnziel +${p.pct} %`);
+          break;
+        }
+        case 'trailing_stop': {
+          if (kind !== 'position') break;
+          const high = Math.max(state?.highSinceBuy?.[symbol]?.high ?? 0, close);
+          const level = high * (1 - Number(p.pct) / 100);
+          if (close <= level) add(rule, 'verkauf', 'triggered', `Trailing-Stop: ${pct(1 - close / high)} unter Höchstkurs ${round4(high)}`);
+          else if (close <= level * (1 + NEAR)) add(rule, 'verkauf', 'near', `Nahe Trailing-Stop (Marke ${round4(level)})`);
+          break;
+        }
+        case 'max_weight': {
+          if (kind !== 'position' || w == null) break;
+          const max = Number(p.pct);
+          if (w > max) add(rule, 'verkauf', 'triggered', `Übergewichtet: ${w.toFixed(1)} % des Depots (max. ${max} %)`);
+          else if (w > max * 0.9) add(rule, 'verkauf', 'near', `Gewicht ${w.toFixed(1)} %, nahe Maximum ${max} %`);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    // Sperren: Mindestabstand, Maximalgewicht, Monatslimit
+    const buyish = signals.filter((s) => s.action === 'kauf' || s.action === 'nachkauf');
+    if (buyish.length) {
+      const blocks = [];
+      const gap = ruleList.find((r) => r.type === 'min_gap_days' && appliesTo(r, symbol));
+      if (gap) {
+        const last = lastBuyDate(journal || { entries: [] }, symbol);
+        if (last) {
+          const days = Math.floor((Date.parse(today) - Date.parse(last)) / 86400000);
+          if (days < Number(gap.params.days)) blocks.push(`letzter Kauf vor ${days} Tagen (Mindestabstand ${gap.params.days})`);
+        }
+      }
+      const mw = ruleList.find((r) => r.type === 'max_weight' && appliesTo(r, symbol));
+      if (mw && w != null && w >= Number(mw.params.pct)) blocks.push(`Gewicht bereits ${w.toFixed(1)} % (max. ${mw.params.pct} %)`);
+      if (tradeLimitReached) blocks.push('Monatslimit an Trades erreicht');
+      if (blocks.length) for (const s of buyish) s.blockedBy = blocks.join('; ');
+    }
+    return { signals };
+  };
+
+  for (const row of val.rows) {
+    const { signals, noPrice } = evalSymbol(row.symbol, 'position', row, quotes[row.symbol], row.weightPct);
+    items.push({ symbol: row.symbol, name: row.name, kind: 'position', status: statusOf(signals), signals, noPrice: !!noPrice });
+  }
+  for (const wl of watchlist?.items || []) {
+    if (depot.positions.some((p) => p.symbol === wl.symbol)) continue;
+    const q = quotes[wl.symbol];
+    const { signals, noPrice } = evalSymbol(wl.symbol, 'watch', null, q, null);
+    if (q?.close != null && Number(wl.entryPrice) > 0) {
+      const lvl = Number(wl.entryPrice);
+      const key = `watch|${wl.symbol}|entry`;
+      if (q.close <= lvl) signals.push({ ruleId: `watchlist:${wl.symbol}`, ruleType: 'watchlist_entry', action: 'kauf', state: 'triggered', text: `Einstiegsmarke ${lvl} erreicht`, key });
+      else if (q.close <= lvl * (1 + NEAR)) signals.push({ ruleId: `watchlist:${wl.symbol}`, ruleType: 'watchlist_entry', action: 'kauf', state: 'near', text: `Nahe Einstiegsmarke ${lvl}`, key });
+      if (tradeLimitReached) for (const s of signals) if (s.action !== 'verkauf') s.blockedBy = 'Monatslimit an Trades erreicht';
+    }
+    items.push({ symbol: wl.symbol, name: wl.name, kind: 'watch', status: statusOf(signals), signals, noPrice: !!noPrice });
+  }
+  return { items, depotNotes, valuation: { totalChf: val.totalChf, costTotalChf: val.costTotalChf, missing: val.missing } };
+}
+
+function round4(x) {
+  return Math.round(x * 10000) / 10000;
+}
+
+export function statusOf(signals) {
+  if (signals.some((s) => s.state === 'triggered' && !s.blockedBy)) return 'triggered';
+  if (signals.length) return 'watch';
+  return 'none';
+}
+
+export const ACTION_LABELS = { kauf: 'Kauf', nachkauf: 'Nachkauf', verkauf: 'Verkauf' };

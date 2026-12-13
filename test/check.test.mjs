@@ -1,0 +1,70 @@
+// Prüflauf von Anfang bis Ende mit Testkursen (ohne Internet).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const runScript = join(here, '..', 'check', 'run.mjs');
+
+function makeFixture(depot, overrides = {}) {
+  const quotes = {};
+  for (const p of depot.positions) {
+    if (p.symbol === 'MISS') continue; // simuliert ein unbekanntes Kürzel
+    const base = p.costPrice > 0 ? p.costPrice : 0.3;
+    const closes = Array.from({ length: 260 }, (_, i) => base * (1 + 0.3 * Math.sin(i / 20)));
+    closes.push(overrides[p.symbol] ?? base * 0.75);
+    quotes[p.yahoo] = { currency: p.symbol === 'TOR' ? 'USD' : p.currency, series: closes.map((close, i) => ({ date: new Date(Date.UTC(2025, 11, 1) + i * 86400000).toISOString().slice(0, 10), close })) };
+  }
+  return { quotes, fx: { USD: 0.79, AUD: 0.52, CAD: 0.57, GBP: 1.06 } };
+}
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'marketapp-'));
+  copyFileSync(join(here, 'fixtures', 'depot.json'), join(dir, 'depot.json'));
+  writeFileSync(join(dir, 'rules.json'), JSON.stringify({ rules: [
+    { id: 'r1', type: 'below_cost_steps', enabled: true, scope: { all: true }, params: { steps: [10, 20], tranche: 500, trancheUnit: 'chf' } },
+    { id: 'r2', type: 'stop_loss', enabled: true, scope: { symbols: ['DWN'] }, params: { mode: 'pct', value: 50 } },
+  ] }));
+  writeFileSync(join(dir, 'journal.json'), JSON.stringify({ entries: [] }));
+  const depot = JSON.parse(readFileSync(join(dir, 'depot.json'), 'utf8'));
+  const fixture = join(dir, 'fixture.json');
+  writeFileSync(fixture, JSON.stringify(makeFixture(depot, { DWN: 5 })));
+  return { dir, fixture, depot };
+}
+
+const run = (dir, fixture, date) =>
+  execFileSync('node', [runScript, '--data', dir, '--dry-run'], { env: { ...process.env, PRICE_SOURCE: 'fixture', FIXTURE_FILE: fixture, RUN_DATE: date, NTFY_TOPIC: '' }, encoding: 'utf8' });
+
+test('Prüflauf schreibt Kurse, Signale und Zustand und meldet nur Neues', () => {
+  const { dir, fixture } = setup();
+  const out1 = run(dir, fixture, '2026-12-14');
+  const prices = JSON.parse(readFileSync(join(dir, 'prices', 'latest.json'), 'utf8'));
+  const signals = JSON.parse(readFileSync(join(dir, 'signals.json'), 'utf8'));
+  const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+
+  assert.equal(Object.keys(prices.quotes).length, 6, 'MISS fehlt');
+  assert.ok(prices.problems.some((p) => p.startsWith('MISS')));
+  assert.ok(prices.problems.some((p) => p.startsWith('TOR') && p.includes('Börsenkürzel prüfen')));
+  assert.ok(prices.quotes.UPX.sma200 > 0);
+  assert.equal(prices.fx.CHF, 1);
+
+  const upx = signals.items.find((i) => i.symbol === 'UPX');
+  assert.equal(upx.status, 'triggered');
+  assert.match(upx.signals[0].text, /−20 %/);
+  assert.equal(signals.items.find((i) => i.symbol === 'MISS').noPrice, true);
+  assert.equal(signals.items.find((i) => i.symbol === 'SPIN').status, 'none');
+  assert.ok(signals.items.find((i) => i.symbol === 'DWN').signals.some((s) => s.ruleType === 'stop_loss'));
+  assert.ok(state.highSinceBuy.UPX.high > 0);
+  assert.match(out1, /Regeln ausgelöst/);
+  assert.match(out1, /UPX: Nachkauf – Kurs unter Einstand/);
+  assert.doesNotMatch(out1.split('\n').filter((l) => l.startsWith('Neu:')).join('\n'), /\d+\.\d+/, 'Meldung ohne Beträge');
+
+  // Zweiter Lauf mit gleichen Kursen: nichts Neues zu melden
+  const out2 = run(dir, fixture, '2026-12-15');
+  assert.match(out2, /davon 0 neu/);
+  assert.doesNotMatch(out2, /Keine Push-Meldung/);
+});
