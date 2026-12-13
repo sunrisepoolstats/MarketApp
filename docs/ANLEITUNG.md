@@ -61,7 +61,10 @@ Der Schlüssel erlaubt der App, deine Daten im privaten Repository zu lesen und 
 
 1. Öffne <https://sunrisepoolstats.github.io/MarketApp/> und klicke **Verbindung einrichten**.
 2. Konto `sunrisepoolstats` und Repository `marketapp-data` sind schon eingetragen. Füge den Schlüssel ein und klicke **Speichern und verbinden**.
-3. Auf dem Handy dasselbe. Tipp: im Browser «Zum Home-Bildschirm hinzufügen», dann öffnet sich die App wie eine normale App.
+3. Auf dem Handy musst du nichts abtippen: am Computer unter ⚙︎ **Auf ein anderes Gerät übertragen** → **QR-Code anzeigen**. Auf dem Handy die App öffnen, **QR-Code scannen** tippen, die Kamera auf den Bildschirm richten und den Code eintippen, der unter dem QR-Code steht. Das überträgt auch den Claude-Schlüssel (Schritt 7), falls er am Computer schon eingetragen ist.
+4. Tipp: auf dem Handy im Browser «Zum Home-Bildschirm hinzufügen», dann öffnet sich die App wie eine normale App. Mach die Übertragung am besten erst danach und direkt in der Home-Bildschirm-App, weil sie auf dem iPhone ihren eigenen Speicher hat.
+
+**Wie sicher ist die Übertragung?** Der QR-Code enthält die Schlüssel nur verschlüsselt. Entschlüsseln kann sie nur, wer auch den 8-stelligen Code vom Bildschirm kennt. Es läuft nichts über einen fremden Server, der QR-Code verschwindet nach 90 Sekunden und ist nach 5 Minuten ungültig. Trotzdem: kein Bildschirmfoto machen und den Code niemandem schicken.
 
 Der Schlüssel bleibt nur in diesem Browser. Wenn ein Gerät verloren geht: unter <https://github.com/settings/personal-access-tokens> den Schlüssel löschen und einen neuen erstellen.
 
@@ -105,7 +108,7 @@ Dafür brauchst du einen eigenen Schlüssel für die Claude-Schnittstelle von An
 **In der App eintragen**
 
 7. In der App auf ⚙︎ (Einstellungen) gehen, im Abschnitt **Chat mit Claude** den Schlüssel einfügen und **Verbindung testen** klicken. Der Test kostet nichts.
-8. Auf dem Handy dasselbe, falls du den Chat auch dort nutzen willst.
+8. Fürs Handy: am Computer unter ⚙︎ **Auf ein anderes Gerät übertragen** den QR-Code anzeigen und auf dem Handy scannen (siehe Schritt 5). So musst du den Schlüssel nicht abtippen.
 
 Der Schlüssel bleibt nur im Browser des jeweiligen Geräts und geht nur an Anthropic, nie in eines der Repositorys. Geht ein Gerät verloren: auf <https://platform.claude.com/keys/api-keys> den Schlüssel löschen und einen neuen erstellen.
 

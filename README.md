@@ -54,6 +54,8 @@ npm run serve            # App lokal unter http://localhost:8080
 node check/run.mjs --data ../marketapp-data --dry-run   # Prüflauf ohne Push
 ```
 
+Schlüssel aufs Handy übertragen (`js/transfer.js`): QR-Code mit AES-GCM-verschlüsseltem Inhalt, Schlüssel per PBKDF2 (600'000 Runden) aus einem 8-stelligen Code, der nur auf dem Bildschirm steht; Ablauf nach 5 Minuten (mitverschlüsselt); Lesen mit der Kamera in der App (BarcodeDetector oder jsQR). QR-Bibliotheken gebündelt in `js/vendor/qr.js`.
+
 Das Anthropic-SDK liegt gebündelt in `js/vendor/anthropic-sdk.js` (neu erzeugen mit `sh scripts/build-sdk.sh`). Der Chat (`js/chat.js`) nutzt Claude Opus 5.5 mit adaptivem Denken, Websuche (`web_search_20260318`) und dem eigenen Werkzeug `propose_rule`, das Regeln im Format von `rules.json` vorschlägt. Gesprächsverläufe werden nur angehängt, nie umgeschrieben, und Systemtext samt Datenstand wird pro Gespräch eingefroren.
 
 ### Datenformat mehrere Depots
