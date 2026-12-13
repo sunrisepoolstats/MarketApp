@@ -12,14 +12,15 @@
 //   { kind: 'position', symbol, depotId } oder { kind: 'watch', symbol }),
 //   title, model, system (beim Start eingefroren: Datenstand + Anleitung),
 //   messages: [...]  (Nachrichten genau so, wie sie an die API gingen; nur anhängen, nie ändern),
-//   proposals: { <tool_use_id>: { status: 'open'|'accepted'|'rejected', rule, ruleId, reported } },
+//   proposals: { <tool_use_id>: { kind: 'rule'|'position', status: 'open'|'accepted'|'rejected', ... , reported } },
+//   toolsVersion: 1 (nur propose_rule) | 2 (zusätzlich propose_position); bleibt pro Gespräch gleich,
 //   usage: { input, output, cacheRead, cacheWrite, searches, usd }, createdAt, updatedAt
 // }
 
 import Anthropic from './vendor/anthropic-sdk.js';
 import { store, newId, readExtra, writeExtra, todayIso } from './store.js';
-import { esc, toast, modal, formData, dateTime, chf, num } from './ui.js';
-import { valuate } from './engine/portfolio.js';
+import { esc, toast, formData, dateTime, chf, num, date } from './ui.js';
+import { valuate, posKey, fxRate } from './engine/portfolio.js';
 import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps } from './engine/rules.js';
 
 const SETTINGS_KEY = 'marketapp.claude';
@@ -249,6 +250,7 @@ So arbeitest du:
 - Stütze dich auf den Datenstand unten. Für aktuelle Nachrichten, Geschäftszahlen oder Ereignisse nach dem Datenstand nutze die Websuche und nenne die Quellen. Trenne Fakten, Einschätzungen und Unsicherheit klar. Erfinde keine Zahlen.
 - Du entscheidest nichts und änderst nichts selbst. Die App führt keine Trades aus. Der tägliche Prüflauf rechnet nur mit den gespeicherten Regeln, nicht mit dir.
 - Regeln kannst du nur vorschlagen, mit dem Werkzeug propose_rule. Der Nutzer sieht jeden Vorschlag als Karte und entscheidet selbst, ob er ihn übernimmt, anpasst oder verwirft. Sag nie, eine Regel sei gespeichert, bevor eine Notiz der App das bestätigt. Notizen der App stehen in Nachrichten, die mit [Notiz der App] beginnen.
+- Positionen erfassen oder korrigieren (z.B. Bestandestitel, die noch fehlen, oder fehlende Einstandswerte) kannst du nur vorschlagen, mit dem Werkzeug propose_position. Auch das bestätigt der Nutzer selbst; es wird als Korrektur im Journal festgehalten, nicht als Trade. Fehlen Angaben, hilf beim Ermitteln: Börsenkürzel bei Yahoo Finance (mit Endung wie .SW, .AX, .TO, .L), Währung, historischer Schlusskurs und Wechselkurs zum Kaufdatum per Websuche. Frag nach, was nur der Nutzer wissen kann (Anzahl, Kaufdatum, Bank/Depot). Schreib im Feld assumptions offen, welche Werte geschätzt sind und woher sie stammen.
 - Pro Aufruf von propose_rule genau eine Regel. Nutze nur die Regeltypen aus dem Katalog. Wenn ein Wunsch damit nicht abbildbar ist, sag das offen und schlag die nächstbeste Regel vor.
 - Wer Geld anlegt, trägt das Risiko selbst. Du darfst klar Stellung nehmen und Schwächen der Strategie oder einzelner Positionen benennen, aber stelle Einschätzungen nicht als sichere Prognosen dar.
 
@@ -272,7 +274,34 @@ ${ruleCatalog()}`;
 
 // ---------- Werkzeuge ----------
 
-function tools(maxSearches) {
+const POSITION_TOOL = {
+  name: 'propose_position',
+  description:
+    'Schlägt dem Nutzer vor, eine Position zu erfassen (action add, z.B. Bestandestitel) oder eine bestehende zu korrigieren (action update). Die App zeigt den Vorschlag als Karte; der Nutzer übernimmt, passt an oder verwirft ihn. Gespeichert wird nur nach Bestätigung, als Korrektur im Journal (kein Trade). Genau eine Position pro Aufruf. Bei update nur die Felder angeben, die sich ändern.',
+  eager_input_streaming: true,
+  input_schema: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['add', 'update'], description: 'add = neue Position, update = bestehende Position im selben Depot korrigieren' },
+      depot_id: { type: 'string', description: 'Depot-Id aus dem Datenstand' },
+      symbol: { type: 'string', description: 'Titelkürzel wie in der App, z.B. NESN' },
+      yahoo: { type: 'string', description: 'Börsenkürzel bei Yahoo Finance, z.B. NESN.SW' },
+      name: { type: 'string' },
+      type: { type: 'string', enum: ['Aktie', 'ETF', 'Fonds', 'Andere'] },
+      currency: { type: 'string', description: 'Handelswährung, 3 Buchstaben, z.B. CHF' },
+      shares: { type: 'number', description: 'Anzahl Stück' },
+      cost_price: { type: 'number', description: 'Einstandskurs pro Stück in Handelswährung' },
+      cost_chf: { type: 'number', description: 'Einstand total in CHF (mit Wechselkurs zum Kaufzeitpunkt), falls bekannt oder geschätzt' },
+      opened_at: { type: 'string', description: 'Kaufdatum YYYY-MM-DD, falls bekannt' },
+      note: { type: 'string', description: 'Notiz zur Position' },
+      reason: { type: 'string', description: 'Grund fürs Journal, z.B. «Bestand Swissquote erfasst»' },
+      assumptions: { type: 'string', description: 'Welche Werte geschätzt sind und woher sie stammen' },
+    },
+    required: ['action', 'depot_id', 'symbol', 'reason'],
+  },
+};
+
+function tools(maxSearches, version = 1) {
   const list = [
     {
       name: 'propose_rule',
@@ -294,6 +323,7 @@ function tools(maxSearches) {
       },
     },
   ];
+  if (version >= 2) list.push(POSITION_TOOL);
   if (maxSearches > 0) list.push({ type: 'web_search_20260318', name: 'web_search', max_uses: maxSearches, user_location: { type: 'approximate', country: 'CH', timezone: 'Europe/Zurich' } });
   return list;
 }
@@ -327,6 +357,58 @@ export function ruleFromProposal(input, depotList = []) {
   const rule = { type: input.type, enabled: true, scope, params, note: String(input.note || '') };
   errors.push(...validateRule(rule));
   return { rule, errors, replaces: input.replaces_rule_id || null };
+}
+
+const POS_FIELDS = { yahoo: 'yahoo', name: 'name', type: 'type', currency: 'currency', shares: 'shares', cost_price: 'costPrice', cost_chf: 'costChf', opened_at: 'openedAt', note: 'note' };
+
+/**
+ * Wandelt die Eingabe von propose_position in eine Position um und prüft sie.
+ * Rückgabe: { key (bestehende Position oder null), after, before, errors, reason, assumptions, estimatedChf }
+ */
+export function positionFromProposal(input, depot, fx = {}) {
+  const errors = [];
+  if (!input || typeof input !== 'object') return { errors: ['Leere Eingabe.'] };
+  const symbol = String(input.symbol || '').trim().toUpperCase();
+  const dp = depot.depots.find((x) => x.id === input.depot_id);
+  if (!dp) errors.push(`Unbekannte Depot-Id «${input.depot_id}». Verfügbar: ${depot.depots.map((x) => `${x.id} (${x.name})`).join(', ')}.`);
+  if (!symbol) errors.push('Kürzel fehlt.');
+  if (!String(input.reason || '').trim()) errors.push('Grund fürs Journal fehlt.');
+  const existing = depot.positions.find((p) => p.symbol === symbol && p.depotId === input.depot_id) || null;
+  if (input.action === 'add' && existing) errors.push(`${symbol} ist in diesem Depot schon vorhanden; verwende action update.`);
+  if (input.action === 'update' && !existing) errors.push(`${symbol} gibt es in diesem Depot nicht; verwende action add.`);
+  if (!['add', 'update'].includes(input.action)) errors.push('action muss add oder update sein.');
+  const changes = {};
+  for (const [k, f] of Object.entries(POS_FIELDS)) if (input[k] !== undefined && input[k] !== null && input[k] !== '') changes[f] = input[k];
+  for (const f of ['shares', 'costPrice', 'costChf']) {
+    if (changes[f] === undefined) continue;
+    changes[f] = Number(changes[f]);
+    if (!Number.isFinite(changes[f]) || changes[f] < 0) errors.push(`${f} muss eine Zahl ab 0 sein.`);
+  }
+  if (changes.currency) {
+    changes.currency = String(changes.currency).toUpperCase();
+    if (!/^[A-Z]{3}$/.test(changes.currency)) errors.push('Währung muss aus drei Buchstaben bestehen.');
+  }
+  if (changes.openedAt && !/^\d{4}-\d{2}-\d{2}$/.test(changes.openedAt)) errors.push('opened_at muss YYYY-MM-DD sein.');
+  if (changes.type && !['Aktie', 'ETF', 'Fonds', 'Andere'].includes(changes.type)) errors.push('type muss Aktie, ETF, Fonds oder Andere sein.');
+  const base = existing || { symbol, depotId: input.depot_id, yahoo: '', name: '', type: 'Aktie', currency: '', shares: null, costPrice: null, costChf: null, openedAt: null, note: '' };
+  const after = { ...base, ...changes, symbol, depotId: input.depot_id };
+  if (input.action === 'add') {
+    if (!after.yahoo) errors.push('Börsenkürzel bei Yahoo Finance (yahoo) fehlt.');
+    if (!after.currency) errors.push('Währung fehlt.');
+    if (!(after.shares > 0)) errors.push('Anzahl fehlt oder ist 0.');
+    if (after.costPrice == null) errors.push('Einstandskurs (cost_price) fehlt.');
+  }
+  if (input.action === 'update' && Object.keys(changes).length === 0) errors.push('Keine Änderung angegeben.');
+  let estimatedChf = false;
+  // Einstand in CHF fehlt, aber Anzahl oder Einstandskurs ändern sich: mit heutigem Kurs schätzen (auf der Karte markiert).
+  if (changes.costChf === undefined && (input.action === 'add' || changes.shares !== undefined || changes.costPrice !== undefined)) {
+    const rate = fxRate(fx, after.currency);
+    if (rate && after.shares != null && after.costPrice != null) {
+      after.costChf = Math.round(after.shares * after.costPrice * rate * 100) / 100;
+      estimatedChf = true;
+    }
+  }
+  return { key: existing ? posKey(existing) : null, before: existing, after, errors, reason: String(input.reason || ''), assumptions: String(input.assumptions || ''), estimatedChf };
 }
 
 // ---------- Gespräche speichern ----------
@@ -382,6 +464,7 @@ function newConversation(mode, context = { kind: 'general' }) {
     title: MODES[mode].label,
     model: MODELS[s.model] ? s.model : DEFAULT_MODEL,
     maxSearches: s.maxSearches,
+    toolsVersion: 2,
     // Systemtext und Datenstand werden beim Start eingefroren: Das hält das Gespräch
     // in sich stimmig und günstig (Zwischenspeicher bei Anthropic).
     system: `${systemPrompt(mode, context)}\n${dataSnapshot(context)}`,
@@ -416,6 +499,12 @@ function pendingNotes(c) {
   const notes = [];
   for (const [id, p] of Object.entries(c.proposals)) {
     if (p.reported || p.status === 'open') continue;
+    if (p.kind === 'position') {
+      const what = `${p.after.symbol} im Depot ${p.after.depotId}`;
+      notes.push(p.status === 'accepted' ? `Positionsvorschlag ${what} wurde übernommen und gespeichert${p.adjusted ? ' (vom Nutzer angepasst)' : ''}.` : `Positionsvorschlag ${what} wurde verworfen.`);
+      p.reported = true;
+      continue;
+    }
     const what = describeRule(p.rule, store.data.depot.depots);
     notes.push(p.status === 'accepted' ? `Vorschlag «${what}» wurde übernommen und gespeichert${p.adjusted ? ' (vom Nutzer angepasst)' : ''} (Regel-Id ${p.ruleId}).` : `Vorschlag «${what}» wurde verworfen.`);
     p.reported = true;
@@ -447,7 +536,7 @@ async function send(c, text, ui) {
         model: c.model,
         max_tokens: 32000,
         system: c.system,
-        tools: tools(c.maxSearches ?? s.maxSearches),
+        tools: tools(c.maxSearches ?? s.maxSearches, c.toolsVersion || 1),
         messages: c.messages,
         thinking: { type: 'adaptive' },
         output_config: { effort: 'medium' },
@@ -516,6 +605,12 @@ async function streamOnce(api, params, ui) {
 }
 
 function toolResult(c, block) {
+  if (block.name === 'propose_position') {
+    const r = positionFromProposal(block.input, store.data.depot, store.data.prices?.fx || {});
+    if (r.errors.length) return { type: 'tool_result', tool_use_id: block.id, content: `Vorschlag ungültig, nicht angezeigt: ${r.errors.join(' ')} Bitte korrigiert nochmals vorschlagen oder fehlende Angaben erfragen.`, is_error: true };
+    c.proposals[block.id] = { kind: 'position', status: 'open', key: r.key, before: r.before, after: r.after, reason: r.reason, assumptions: r.assumptions, estimatedChf: r.estimatedChf, reported: false };
+    return { type: 'tool_result', tool_use_id: block.id, content: `Vorschlag wird als Karte angezeigt (${r.key ? 'Korrektur' : 'neue Position'} ${r.after.symbol}${r.estimatedChf ? `, Einstand CHF mit heutigem Wechselkurs berechnet: ${r.after.costChf}` : ''}). Der Nutzer entscheidet selbst; bis dahin ist nichts gespeichert.` };
+  }
   if (block.name !== 'propose_rule') return { type: 'tool_result', tool_use_id: block.id, content: `Unbekanntes Werkzeug ${block.name}.`, is_error: true };
   const { rule, errors, replaces } = ruleFromProposal(block.input, store.data.depot.depots);
   if (errors.length) return { type: 'tool_result', tool_use_id: block.id, content: `Vorschlag ungültig, nicht angezeigt: ${errors.join(' ')} Bitte korrigiert nochmals vorschlagen.`, is_error: true };
@@ -616,6 +711,9 @@ function renderAnswer(c, parts) {
     } else if (b.type === 'tool_use' && b.name === 'propose_rule') {
       flush();
       html.push(proposalCard(c, b));
+    } else if (b.type === 'tool_use' && b.name === 'propose_position') {
+      flush();
+      html.push(positionCard(c, b));
     }
   }
   flush();
@@ -654,6 +752,49 @@ function proposalCard(c, block) {
     <p>${esc(describeRule(p.rule, store.data.depot.depots))}</p>
     ${replaced ? `<p class="muted small">Ersetzt: ${esc(describeRule(replaced, store.data.depot.depots))}</p>` : ''}
     ${p.rule.note ? `<p class="muted small">Begründung: ${esc(p.rule.note)}</p>` : ''}
+  </div>`;
+}
+
+const POS_LABELS = [
+  ['depotId', 'Depot'],
+  ['yahoo', 'Kürzel Yahoo'],
+  ['name', 'Name'],
+  ['type', 'Typ'],
+  ['currency', 'Währung'],
+  ['shares', 'Anzahl'],
+  ['costPrice', 'Einstandskurs'],
+  ['costChf', 'Einstand total CHF'],
+  ['openedAt', 'Gekauft ab'],
+  ['note', 'Notiz'],
+];
+
+function fmtPos(k, v) {
+  if (v == null || v === '') return '–';
+  if (k === 'depotId') return store.data.depot.depots.find((x) => x.id === v)?.name || v;
+  if (k === 'openedAt') return date(v);
+  if (k === 'shares') return num(v, v % 1 ? 4 : 0);
+  if (k === 'costPrice') return num(v);
+  if (k === 'costChf') return chf(v, 2);
+  return String(v);
+}
+
+function positionCard(c, block) {
+  const p = c.proposals[block.id];
+  if (!p) return '';
+  const status =
+    p.status === 'accepted'
+      ? `<span class="chip st-none">übernommen${p.adjusted ? ' (angepasst)' : ''}</span>`
+      : p.status === 'rejected'
+        ? '<span class="chip">verworfen</span>'
+        : `<span class="proposal-actions"><button class="btn small primary" data-paccept="${esc(block.id)}">Übernehmen</button> <button class="btn small" data-padjust="${esc(block.id)}">Anpassen …</button> <button class="btn small" data-reject="${esc(block.id)}">Verwerfen</button></span>`;
+  const rows = POS_LABELS.filter(([k]) => !p.before || String(p.before[k] ?? '') !== String(p.after[k] ?? '') || k === 'depotId')
+    .map(([k, l]) => `<tr><th>${esc(l)}</th>${p.before ? `<td class="muted">${esc(fmtPos(k, p.before[k]))}</td><td>→</td>` : ''}<td><strong>${esc(fmtPos(k, p.after[k]))}</strong>${k === 'costChf' && p.estimatedChf ? ' <small class="muted">(mit heutigem Wechselkurs berechnet)</small>' : ''}</td></tr>`)
+    .join('');
+  return `<div class="proposal ${esc(p.status)}">
+    <div class="row-between"><strong>${p.before ? 'Korrektur' : 'Neue Position'} · ${esc(p.after.symbol)}${p.after.name ? ` <span class="muted">${esc(p.after.name)}</span>` : ''}</strong>${status}</div>
+    <table class="kv">${rows}</table>
+    <p class="muted small">Journal: ${esc(p.reason)}</p>
+    ${p.assumptions ? `<p class="muted small">Annahmen und Quellen: ${esc(p.assumptions)}</p>` : ''}
   </div>`;
 }
 
@@ -708,7 +849,11 @@ export async function viewChat(main, ctx) {
       <ol>
         <li>Schlüssel erstellen: Anleitung <a href="https://github.com/sunrisepoolstats/MarketApp/blob/main/docs/ANLEITUNG.md#7-chat-mit-claude-einrichten" target="_blank" rel="noopener">Schritt 7</a>.</li>
         <li>Unter <a href="#/einstellungen">Einstellungen</a> im Abschnitt «Chat mit Claude» einfügen und «Verbindung testen» klicken.</li>
-      </ol>`;
+      </ol>
+      <div class="modecard"><h3>Schlüssel schon auf dem Computer eingetragen?</h3>
+        <p>Dann musst du hier nichts abtippen. Am Computer unter ⚙︎ «Auf ein anderes Gerät übertragen» den QR-Code anzeigen und hier scannen. Die Kamera öffnet sich direkt in der App.</p>
+        <button class="btn primary" data-scan>QR-Code scannen</button></div>`;
+    pane.querySelector('[data-scan]').onclick = () => ctx.scan();
     return;
   }
 
@@ -845,6 +990,35 @@ function drawConversation(pane, c, ctx, redrawList) {
       }),
   );
   pane.querySelectorAll('[data-reject]').forEach((b) => (b.onclick = () => setStatus(b.dataset.reject, 'rejected')));
+  pane.querySelectorAll('[data-paccept]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const id = b.dataset.paccept;
+        const p = c.proposals[id];
+        b.disabled = true;
+        try {
+          await ctx.saveCorrection(p.key, p.after, `${p.reason} (Vorschlag aus dem Chat)`);
+          toast('Position gespeichert und im Journal festgehalten.');
+          await setStatus(id, 'accepted');
+        } catch (err) {
+          b.disabled = false;
+          toast(err.message, 'err');
+        }
+      }),
+  );
+  pane.querySelectorAll('[data-padjust]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const id = b.dataset.padjust;
+        const p = c.proposals[id];
+        ctx.openCorrection(p.key, p.after.depotId, {
+          // Geschätzten CHF-Einstand leer lassen: beim Speichern aus den angepassten Werten neu berechnet.
+          preset: { ...p.after, ...(p.estimatedChf ? { costChf: null } : {}), reason: `${p.reason} (Vorschlag aus dem Chat)` },
+          source: 'Vorschlag aus dem Chat. Prüfe die Werte und passe sie an; gespeichert wird erst mit «Speichern».',
+          onSaved: (after) => setStatus(id, 'accepted', { adjusted: true, after }),
+        });
+      }),
+  );
 
   async function submit(text) {
     if (busyId) return toast('Bitte warten, bis die laufende Antwort fertig ist.', 'warn');

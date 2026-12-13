@@ -64,8 +64,21 @@ export function modal(html, { wide = false } = {}) {
   dlg.innerHTML = `<button class="close" aria-label="Schliessen" data-close>×</button>${html}`;
   document.body.appendChild(dlg);
   dlg.addEventListener('close', () => dlg.remove());
+  // Nur schliessen, wenn Druck UND Loslassen ausserhalb des Fensters (auf dem
+  // abgedunkelten Hintergrund) waren. Wer Text markiert und die Maus dabei über
+  // den Rand hinauszieht, löst sonst einen «Klick» auf dem Dialog selbst aus.
+  const outside = (e) => {
+    const r = dlg.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  let downOutside = false;
+  dlg.addEventListener('pointerdown', (e) => {
+    downOutside = e.target === dlg && outside(e);
+  });
   dlg.addEventListener('click', (e) => {
-    if (e.target === dlg || e.target.closest('[data-close]')) dlg.close();
+    if (e.target.closest('[data-close]')) return dlg.close();
+    if (downOutside && e.target === dlg && outside(e)) dlg.close();
+    downOutside = false;
   });
   dlg.showModal();
   return dlg;

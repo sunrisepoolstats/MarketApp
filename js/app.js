@@ -12,7 +12,7 @@ const ROUTES = {
   watchlist: viewWatchlist,
   depots: viewDepots,
   regeln: viewRules,
-  chat: () => viewChat(main, { openRule, logRuleChange, render }),
+  chat: () => viewChat(main, { openRule, logRuleChange, render, openCorrection, saveCorrection, scan: () => scanTransfer(applyTransfer) }),
   journal: viewJournal,
   auswertung: viewStats,
   einstellungen: viewSettings,
@@ -309,29 +309,57 @@ function openPosition(key) {
 }
 
 // Manuelle Korrektur (Abspaltung, Split, Gratisaktien, Ersterfassung)
-function openCorrection(key, depotId = null) {
+/**
+ * Speichert eine Ersterfassung oder Korrektur einer Position und hält sie im Journal fest.
+ * key: bestehende Position (depotId/Titel) oder null für eine neue; after: neue Werte.
+ */
+function saveCorrection(key, after, reason) {
+  const sym = after.symbol;
+  return store.mutate((data) => {
+    const i = key ? data.depot.positions.findIndex((x) => posKey(x) === key) : -1;
+    const before = i >= 0 ? data.depot.positions[i] : null;
+    if (key && !before) throw new Error('Die Position wurde inzwischen geändert. Bitte neu laden.');
+    if (!data.depot.depots.some((x) => x.id === after.depotId)) throw new Error('Unbekanntes Depot.');
+    const clash = data.depot.positions.findIndex((x) => x.symbol === sym && x.depotId === after.depotId);
+    if (clash >= 0 && clash !== i) throw new Error(`${sym} ist im Depot «${depotName(after.depotId)}» schon vorhanden. Bitte die bestehende Position korrigieren.`);
+    if (i >= 0) data.depot.positions[i] = { ...before, ...after };
+    else data.depot.positions.push(after);
+    data.depot.updatedAt = new Date().toISOString();
+    data.journal.entries.push({ id: newId('j'), kind: 'correction', date: todayIso(), at: new Date().toISOString(), symbol: sym, depotId: after.depotId, reason, before, after });
+  }, `Korrektur ${sym}: ${reason}`);
+}
+
+/**
+ * Dialog für Ersterfassung und Korrektur. preset: vorgeschlagene Werte (z.B. aus dem Chat),
+ * source: Hinweis oben im Dialog, onSaved(after) statt neu zeichnen.
+ */
+function openCorrection(key, depotId = null, { preset = null, source = null, onSaved = null } = {}) {
   const d = store.data;
   const p = key ? findPos(key) : null;
+  const v = { ...(p || {}), ...(preset || {}) };
+  const currencies = ['USD', 'AUD', 'CAD', 'GBP', 'EUR', 'CHF'];
+  if (v.currency && !currencies.includes(v.currency)) currencies.push(v.currency);
   const dlg = modal(`
     <h2>${p ? `${esc(p.symbol)} korrigieren` : 'Position erfassen'}</h2>
+    ${source ? `<p class="note">${esc(source)}</p>` : ''}
     <p class="muted">Nur für Ereignisse ohne eigenen Trade: Ersterfassung, Abspaltung, Aktiensplit, Gratisaktien oder Abgleich mit dem Bankauszug. Käufe und Verkäufe bitte als Trade erfassen. Jede Korrektur wird im Journal festgehalten.</p>
     <form class="form">
       <div class="grid2">
-        <label>Kürzel<input name="symbol" required value="${esc(p?.symbol || '')}" ${p ? 'readonly' : ''}></label>
-        <label>Kürzel bei Yahoo Finance<input name="yahoo" required value="${esc(p?.yahoo || '')}" placeholder="z.B. BHP.AX"></label>
-        <label>Name<input name="name" value="${esc(p?.name || '')}"></label>
-        <label>Typ<select name="type">${['Aktie', 'ETF', 'Fonds', 'Andere'].map((t) => `<option ${p?.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-        <label>Währung<select name="currency">${['USD', 'AUD', 'CAD', 'GBP', 'EUR', 'CHF'].map((c) => `<option ${p?.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-        <label>Depot${depotSelect('depotId', p?.depotId || depotId || depots()[0].id)}</label>
-        <label>Anzahl<input name="shares" type="number" step="any" min="0" required value="${p?.shares ?? ''}"></label>
-        <label>Einstandskurs (Originalwährung)<input name="costPrice" type="number" step="any" min="0" required value="${p?.costPrice ?? ''}"></label>
-        <label>Einstand total CHF<input name="costChf" type="number" step="any" min="0" value="${p?.costChf ?? ''}"></label>
-        <label>Gekauft ab (für Trailing-Stop)<input name="openedAt" type="date" value="${esc(p?.openedAt || '')}"></label>
+        <label>Kürzel<input name="symbol" required value="${esc(v.symbol || '')}" ${p ? 'readonly' : ''}></label>
+        <label>Kürzel bei Yahoo Finance<input name="yahoo" required value="${esc(v.yahoo || '')}" placeholder="z.B. BHP.AX"></label>
+        <label>Name<input name="name" value="${esc(v.name || '')}"></label>
+        <label>Typ<select name="type">${['Aktie', 'ETF', 'Fonds', 'Andere'].map((t) => `<option ${v.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label>Währung<select name="currency">${currencies.map((c) => `<option ${v.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+        <label>Depot${depotSelect('depotId', v.depotId || depotId || depots()[0].id)}</label>
+        <label>Anzahl<input name="shares" type="number" step="any" min="0" required value="${v.shares ?? ''}"></label>
+        <label>Einstandskurs (Originalwährung)<input name="costPrice" type="number" step="any" min="0" required value="${v.costPrice ?? ''}"></label>
+        <label>Einstand total CHF<input name="costChf" type="number" step="any" min="0" value="${v.costChf ?? ''}"></label>
+        <label>Gekauft ab (für Trailing-Stop)<input name="openedAt" type="date" value="${esc(v.openedAt || '')}"></label>
       </div>
-      <label>Notiz zur Position<input name="note" value="${esc(p?.note || '')}"></label>
-      <label>Grund der Korrektur (fürs Journal)<input name="reason" required placeholder="z.B. Aktiensplit 10:1"></label>
+      <label>Notiz zur Position<input name="note" value="${esc(v.note || '')}"></label>
+      <label>Grund der Korrektur (fürs Journal)<input name="reason" required placeholder="z.B. Aktiensplit 10:1" value="${esc(preset?.reason || '')}"></label>
       <p class="row-between">
-        ${p ? '<button type="button" class="btn danger" data-act="del">Position entfernen</button>' : '<span></span>'}
+        ${p && !preset ? '<button type="button" class="btn danger" data-act="del">Position entfernen</button>' : '<span></span>'}
         <button class="btn primary">Speichern</button>
       </p>
     </form>`, { wide: true });
@@ -345,22 +373,11 @@ function openCorrection(key, depotId = null) {
     const rate = fxRate(d.prices.fx, f.currency);
     const costChf = f.costChf !== '' ? Number(f.costChf) : rate ? Math.round(shares * costPrice * rate * 100) / 100 : 0;
     const after = { symbol: sym, depotId: f.depotId, yahoo: f.yahoo, name: f.name, type: f.type, currency: f.currency, shares, costPrice, costChf, openedAt: f.openedAt || null, note: f.note };
-    busy(form.querySelector('.primary'), () =>
-      store.mutate((data) => {
-        const i = p ? data.depot.positions.findIndex((x) => posKey(x) === key) : -1;
-        const before = i >= 0 ? data.depot.positions[i] : null;
-        if (p && !before) throw new Error('Die Position wurde inzwischen geändert. Bitte neu laden.');
-        const clash = data.depot.positions.findIndex((x) => x.symbol === sym && x.depotId === f.depotId);
-        if (clash >= 0 && clash !== i) throw new Error(`${sym} ist im Depot «${depotName(f.depotId)}» schon vorhanden. Bitte die bestehende Position korrigieren.`);
-        if (i >= 0) data.depot.positions[i] = { ...before, ...after };
-        else data.depot.positions.push(after);
-        data.depot.updatedAt = new Date().toISOString();
-        data.journal.entries.push({ id: newId('j'), kind: 'correction', date: todayIso(), at: new Date().toISOString(), symbol: sym, depotId: f.depotId, reason: f.reason, before, after });
-      }, `Korrektur ${sym}: ${f.reason}`),
-    ).then(() => {
+    busy(form.querySelector('.primary'), () => saveCorrection(p ? key : null, after, f.reason)).then(() => {
       dlg.close();
       toast('Gespeichert');
-      render();
+      if (onSaved) onSaved(after);
+      else render();
     }, () => {});
   };
   const del = dlg.querySelector('[data-act=del]');
@@ -1021,6 +1038,10 @@ async function applyTransfer(payload) {
 function viewSettings() {
   const s = loadSettings();
   main.innerHTML = `
+    <section class="card scancard">
+      <div class="row-between"><div><h2>Schlüssel vom Computer holen</h2><p class="muted">Am Computer unter ⚙︎ «Auf ein anderes Gerät übertragen» den QR-Code anzeigen, dann hier scannen. Die Kamera öffnet sich direkt in der App, du brauchst keine andere App.</p></div>
+      <button class="btn primary" id="tscan2">QR-Code scannen</button></div>
+    </section>
     <section class="card">
       <h2>Verbindung zum Daten-Repository</h2>
       <p class="muted">Der Zugriffsschlüssel wird nur in diesem Browser gespeichert und nur an GitHub geschickt. Auf einem fremden Gerät nach Gebrauch «Schlüssel vergessen» wählen.</p>
@@ -1049,6 +1070,7 @@ function viewSettings() {
     </section>`;
   viewChatSettings(document.getElementById('chatsettings'));
   document.getElementById('tscan').onclick = () => scanTransfer(applyTransfer);
+  document.getElementById('tscan2').onclick = () => scanTransfer(applyTransfer);
   document.getElementById('tf').onsubmit = (e) => {
     e.preventDefault();
     const f = formData(e.target);
