@@ -153,8 +153,10 @@ export function validateRule(rule) {
  * depots (optional): depot.depots, damit Depotnamen statt Ids erscheinen.
  */
 export function describeRule(rule, depots = null) {
-  const p = rule.params || {};
-  let scope = rule.scope?.all ? 'alle Titel' : (rule.scope?.symbols || []).join(', ');
+  // Fehlende Werte (Entwurf) als «?» zeigen
+  const required = new Set((RULE_TYPES[rule.type]?.params || []).filter((x) => x.required).map((x) => x.key));
+  const p = Object.fromEntries(Object.entries(rule.params || {}).map(([k, v]) => [k, required.has(k) && (v == null || v === '' || (Array.isArray(v) && !v.length)) ? '?' : v]));
+  let scope = rule.scope?.all ? 'alle Titel' : (rule.scope?.symbols || []).join(', ') || 'noch keine Titel';
   const dIds = rule.scope?.depotIds;
   if (Array.isArray(dIds) && dIds.length) scope += ` in ${dIds.map((id) => depots?.find((x) => x.id === id)?.name || id).join(', ')}`;
   const fmt = (x) => String(x);
@@ -170,7 +172,7 @@ export function describeRule(rule, depots = null) {
       text = `Kurs ${p.pct} % oder mehr unter 52-Wochen-Hoch`;
       break;
     case 'below_cost_steps':
-      text = `Nachkauf bei ${parseSteps(p.steps).map((s) => `−${s} %`).join(', ')} unter Einstand` + (p.tranche ? `, Tranche ${p.tranche} ${p.trancheUnit === 'shares' ? 'Stück' : 'CHF'}` : '');
+      text = `Nachkauf bei ${p.steps === '?' ? '?' : parseSteps(p.steps).map((s) => `−${s} %`).join(', ')} unter Einstand` + (p.tranche ? `, Tranche ${p.tranche} ${p.trancheUnit === 'shares' ? 'Stück' : 'CHF'}` : '');
       break;
     case 'min_gap_days':
       text = `Mindestens ${p.days} Tage zwischen zwei Käufen`;
@@ -221,7 +223,8 @@ const pct = (x) => `${(x * 100).toFixed(1)} %`;
  */
 export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, journal, today }) {
   const depot = normalizeDepot(rawDepot);
-  const ruleList = rules?.rules || [];
+  // Entwürfe (unvollständige oder ausgeschaltete Regeln) zählen nie mit.
+  const ruleList = (rules?.rules || []).filter((r) => r.enabled && validateRule(r).length === 0);
   const quotes = prices?.quotes || {};
   const val = valuate(depot.positions, quotes, prices?.fx || {});
   // Gewicht pro Titel innerhalb seines eigenen Depots (Depots können verschiedene Strategien haben)

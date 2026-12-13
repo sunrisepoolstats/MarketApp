@@ -239,11 +239,11 @@ function viewOverview() {
         <tbody>${rows
           .map(
             (r) => `<tr data-pos="${esc(posKey(r))}" class="click">
-              <td><strong>${esc(r.symbol)}</strong><br><small class="muted">${esc(r.name || '')}</small></td>
+              <td><strong>${esc(r.symbol)}</strong>${r.incomplete.length ? ` <span class="chip warn" title="Fehlt: ${esc(r.incomplete.join(', '))}">unvollständig</span>` : ''}<br><small class="muted">${esc(r.name || '')}</small></td>
               ${multi ? `<td><small>${esc(depotName(r.depotId))}</small></td>` : ''}
               <td class="r">${num(r.shares, r.shares % 1 ? 4 : 0)}</td>
               <td class="r">${num(r.price)} <small class="muted">${esc(r.currency)}</small></td>
-              <td class="r">${r.costPrice > 0 ? num(r.costPrice) : '<small class="muted">0 (Abspaltung)</small>'}</td>
+              <td class="r">${r.costPrice > 0 ? num(r.costPrice) : r.costPrice === 0 ? '<small class="muted">0 (Abspaltung)</small>' : '–'}</td>
               <td class="r">${chf(r.valueChf)}</td>
               <td class="r ${cls(r.pnlPct)}">${pct(r.pnlPct)}</td>
               <td class="r ${cls(r.pnlChf)}">${chf(r.pnlChf)}</td>
@@ -255,6 +255,7 @@ function viewOverview() {
       </table></div>
       ${multi ? '<p class="muted small">Gewicht: Anteil an dieser Ansicht. Regeln wie «Maximales Gewicht» rechnen mit dem Anteil am eigenen Depot.</p>' : ''}
       <p class="muted small">Kurse: Tagesschluss ${d.prices.asOf ? `vom Prüflauf ${dateTime(d.prices.asOf)}` : '(noch keine)'}. G/V CHF inklusive Währungseffekt seit Kauf. ${v.missing.length ? `Ohne Kurs: ${esc(v.missing.join(', '))}.` : ''}</p>
+      ${v.incomplete.length ? `<p class="note warn small">Unvollständig erfasst: ${esc(v.incomplete.join(', '))}. Fehlende Werte zählen nicht in Wert, Gewinn und Regeln. Zum Ergänzen die Zeile antippen und «Korrigieren» wählen.</p>` : ''}
       ${(d.prices.problems || []).length ? `<details><summary>Hinweise vom Prüflauf (${d.prices.problems.length})</summary><ul>${d.prices.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}
     </section>`;
 
@@ -283,6 +284,7 @@ function openPosition(key) {
     <h2>${esc(r.symbol)} <small class="muted">${esc(r.name || '')}</small></h2>
     ${statusChip(signalsFor(symbol, r.depotId))}
     ${signalList(signalsFor(symbol, r.depotId))}
+    ${r.incomplete.length ? `<p class="note warn">Unvollständig: es fehlt ${esc(r.incomplete.join(', '))}. Über «Korrigieren» ergänzen.</p>` : ''}
     <dl class="facts">
       <dt>Anzahl</dt><dd>${num(r.shares, r.shares % 1 ? 4 : 0)}</dd>
       <dt>Kurs</dt><dd>${num(r.price)} ${esc(r.currency)} ${q?.date ? `<small class="muted">(${date(q.date)}${q.stale ? ', veraltet' : ''})</small>` : ''}</dd>
@@ -346,18 +348,19 @@ function openCorrection(key, depotId = null, { preset = null, source = null, onS
     <form class="form">
       <div class="grid2">
         <label>Kürzel<input name="symbol" required value="${esc(v.symbol || '')}" ${p ? 'readonly' : ''}></label>
-        <label>Kürzel bei Yahoo Finance<input name="yahoo" required value="${esc(v.yahoo || '')}" placeholder="z.B. BHP.AX"></label>
+        <label>Kürzel bei Yahoo Finance<input name="yahoo" value="${esc(v.yahoo || '')}" placeholder="leer = wie Kürzel, z.B. BHP.AX"></label>
         <label>Name<input name="name" value="${esc(v.name || '')}"></label>
         <label>Typ<select name="type">${['Aktie', 'ETF', 'Fonds', 'Andere'].map((t) => `<option ${v.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         <label>Währung<select name="currency">${currencies.map((c) => `<option ${v.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
         <label>Depot${depotSelect('depotId', v.depotId || depotId || depots()[0].id)}</label>
-        <label>Anzahl<input name="shares" type="number" step="any" min="0" required value="${v.shares ?? ''}"></label>
-        <label>Einstandskurs (Originalwährung)<input name="costPrice" type="number" step="any" min="0" required value="${v.costPrice ?? ''}"></label>
+        <label>Anzahl<input name="shares" type="number" step="any" min="0" value="${v.shares ?? ''}"></label>
+        <label>Einstandskurs (Originalwährung)<input name="costPrice" type="number" step="any" min="0" value="${v.costPrice ?? ''}"></label>
         <label>Einstand total CHF<input name="costChf" type="number" step="any" min="0" value="${v.costChf ?? ''}"></label>
         <label>Gekauft ab (für Trailing-Stop)<input name="openedAt" type="date" value="${esc(v.openedAt || '')}"></label>
       </div>
       <label>Notiz zur Position<input name="note" value="${esc(v.note || '')}"></label>
-      <label>Grund der Korrektur (fürs Journal)<input name="reason" required placeholder="z.B. Aktiensplit 10:1" value="${esc(preset?.reason || '')}"></label>
+      <label>Grund der Korrektur (fürs Journal, freiwillig)<input name="reason" placeholder="z.B. Aktiensplit 10:1" value="${esc(preset?.reason || '')}"></label>
+      <p class="muted small">Pflicht ist nur das Kürzel. Fehlende Angaben kannst du später ergänzen; bis dahin ist die Position als «unvollständig» markiert und zählt nicht in Summen und Regeln, die den fehlenden Wert brauchen.</p>
       <p class="row-between">
         ${p && !preset ? '<button type="button" class="btn danger" data-act="del">Position entfernen</button>' : '<span></span>'}
         <button class="btn primary">Speichern</button>
@@ -368,12 +371,14 @@ function openCorrection(key, depotId = null, { preset = null, source = null, onS
     e.preventDefault();
     const f = formData(form);
     const sym = f.symbol.toUpperCase();
-    const shares = Number(f.shares);
-    const costPrice = Number(f.costPrice);
+    const numOrNull = (x) => (x === '' || x == null ? null : Number(x));
+    const shares = numOrNull(f.shares);
+    const costPrice = numOrNull(f.costPrice);
     const rate = fxRate(d.prices.fx, f.currency);
-    const costChf = f.costChf !== '' ? Number(f.costChf) : rate ? Math.round(shares * costPrice * rate * 100) / 100 : 0;
-    const after = { symbol: sym, depotId: f.depotId, yahoo: f.yahoo, name: f.name, type: f.type, currency: f.currency, shares, costPrice, costChf, openedAt: f.openedAt || null, note: f.note };
-    busy(form.querySelector('.primary'), () => saveCorrection(p ? key : null, after, f.reason)).then(() => {
+    const costChf = f.costChf !== '' ? Number(f.costChf) : rate && shares != null && costPrice != null ? Math.round(shares * costPrice * rate * 100) / 100 : null;
+    const after = { symbol: sym, depotId: f.depotId, yahoo: f.yahoo.trim() || sym, name: f.name, type: f.type, currency: f.currency, shares, costPrice, costChf, openedAt: f.openedAt || null, note: f.note };
+    const reason = f.reason.trim() || (p ? 'Korrektur ohne Angabe' : 'Ersterfassung');
+    busy(form.querySelector('.primary'), () => saveCorrection(p ? key : null, after, reason)).then(() => {
       dlg.close();
       toast('Gespeichert');
       if (onSaved) onSaved(after);
@@ -383,8 +388,7 @@ function openCorrection(key, depotId = null, { preset = null, source = null, onS
   const del = dlg.querySelector('[data-act=del]');
   if (del)
     del.onclick = () => {
-      const reason = form.reason.value.trim();
-      if (!reason) return toast('Bitte einen Grund für die Korrektur angeben.', 'err');
+      const reason = form.reason.value.trim() || 'Ohne Angabe';
       if (!confirm(`${p.symbol} ohne Verkauf aus dem Depot entfernen? Für Verkäufe bitte einen Trade erfassen.`)) return;
       busy(del, () =>
         store.mutate((data) => {
@@ -424,10 +428,10 @@ function openTradeForm(symbol, depotId = null) {
         <label>Typ<select name="newType"><option>Aktie</option><option>ETF</option><option>Fonds</option><option>Andere</option></select></label>
       </div>
       <div class="grid2">
-        <label>Datum<input name="date" type="date" required value="${todayIso()}"></label>
-        <label>Anzahl<input name="shares" type="number" step="any" min="0" required></label>
+        <label>Datum<input name="date" type="date" value="${todayIso()}"></label>
+        <label>Anzahl<input name="shares" type="number" step="any" min="0.000001" required></label>
         <label><span>Kurs in <span class="cur">–</span></span><input name="price" type="number" step="any" min="0" required></label>
-        <label>Wechselkurs zu CHF<input name="fxRate" type="number" step="any" min="0" required></label>
+        <label>Wechselkurs zu CHF<input name="fxRate" type="number" step="any" min="0" placeholder="leer = letzter bekannter Kurs"></label>
         <label>Gebühren CHF<input name="feesChf" type="number" step="any" min="0" value="0"></label>
         <label>Betrag CHF<output name="amount">–</output></label>
       </div>
@@ -437,11 +441,12 @@ function openTradeForm(symbol, depotId = null) {
         <label>1. Welche Regel löst diesen Trade aus?<select name="ruleId"></select></label>
         <p class="hint rulehint"></p>
         <label>2. Ist deine These für diesen Titel noch gültig?</label>
-        <div class="radios"><label><input type="radio" name="thesisValid" value="ja" required> Ja</label><label><input type="radio" name="thesisValid" value="nein"> Nein</label><label><input type="radio" name="thesisValid" value="unklar"> Unklar</label></div>
+        <div class="radios"><label><input type="radio" name="thesisValid" value="ja"> Ja</label><label><input type="radio" name="thesisValid" value="nein"> Nein</label><label><input type="radio" name="thesisValid" value="unklar"> Unklar</label></div>
         <label>3. Positionsgrösse danach<output name="sizeAfter">–</output></label>
-        <label>4. Wo ist dein Ausstieg? (Stop, Ziel oder Bedingung)<input name="exitPlan" required placeholder="z.B. Stop bei 90, Gewinnziel 150"></label>
-        <label>5. Wie ist deine Stimmung?<select name="mood" required><option value="">bitte wählen</option>${['ruhig', 'zuversichtlich', 'ungeduldig', 'ängstlich', 'gierig', 'FOMO (Angst, etwas zu verpassen)', 'frustriert'].map((m) => `<option>${m}</option>`).join('')}</select></label>
-        <label>6. Grund in einem Satz<input name="reason" required></label>
+        <label>4. Wo ist dein Ausstieg? (Stop, Ziel oder Bedingung)<input name="exitPlan" placeholder="z.B. Stop bei 90, Gewinnziel 150"></label>
+        <label>5. Wie ist deine Stimmung?<select name="mood"><option value="">bitte wählen</option>${['ruhig', 'zuversichtlich', 'ungeduldig', 'ängstlich', 'gierig', 'FOMO (Angst, etwas zu verpassen)', 'frustriert'].map((m) => `<option>${m}</option>`).join('')}</select></label>
+        <label>6. Grund in einem Satz<input name="reason"></label>
+        <p class="muted small">Pflicht sind nur Titel, Anzahl und Kurs. Die Checkliste darfst du lückenhaft lassen; der Trade wird dann im Journal mit «Checkliste unvollständig» markiert.</p>
       </fieldset>
       <div class="warnings"></div>
       <p class="row-between"><span></span><button class="btn primary">Trade speichern</button></p>
@@ -535,6 +540,11 @@ function openTradeForm(symbol, depotId = null) {
     const f = formData(form);
     const { s, isNew, currency } = current();
     if (!s) return toast('Bitte ein Kürzel angeben.', 'err');
+    const rateUsed = f.fxRate !== '' ? Number(f.fxRate) : fxRate(d.prices.fx, currency);
+    if (!(rateUsed > 0)) return toast(`Für ${currency} ist kein Wechselkurs bekannt. Bitte den Kurs zu CHF eingeben.`, 'err');
+    f.fxRate = rateUsed;
+    f.date = f.date || todayIso();
+    const checklistMissing = [!f.thesisValid && 'These', !f.exitPlan?.trim() && 'Ausstieg', !f.mood && 'Stimmung', !f.reason?.trim() && 'Grund'].filter(Boolean);
     const trade = {
       side: f.side,
       symbol: s,
@@ -575,7 +585,8 @@ function openTradeForm(symbol, depotId = null) {
           ruleId: f.ruleId || null,
           ruleText: f.ruleId ? (rule ? describeRule(rule, depots()) : 'Watchlist-Einstiegsmarke') : null,
           ruleBreak: !f.ruleId,
-          checklist: { thesisValid: f.thesisValid, sizeAfter: form.elements.sizeAfter.value, exitPlan: f.exitPlan, mood: f.mood, reason: f.reason },
+          checklist: { thesisValid: f.thesisValid || null, sizeAfter: form.elements.sizeAfter.value, exitPlan: f.exitPlan, mood: f.mood, reason: f.reason },
+          ...(checklistMissing.length ? { checklistMissing } : {}),
         });
       }, `Trade: ${f.side === 'buy' ? 'Kauf' : 'Verkauf'} ${s}`),
     ).then(() => {
@@ -643,7 +654,7 @@ function openDepot(id) {
   const dlg = modal(`
     <h2>${dp ? `Depot «${esc(dp.name)}» bearbeiten` : 'Neues Depot'}</h2>
     <form class="form">
-      <label>Name<input name="name" required value="${esc(dp?.name || '')}" placeholder="z.B. Swissquote Langfristig"></label>
+      <label>Name<input name="name" value="${esc(dp?.name || '')}" placeholder="z.B. Swissquote Langfristig (leer = Bank oder «Depot n»)"></label>
       <div class="grid2">
         <label>Bank<input name="bank" list="banklist" value="${esc(dp?.bank || '')}" placeholder="z.B. Swissquote"></label>
         <label>Zweck / Strategie<input name="purpose" list="purposelist" value="${esc(dp?.purpose || '')}" placeholder="z.B. Langfristig, Rohstoffe, Spekulativ"></label>
@@ -661,7 +672,7 @@ function openDepot(id) {
   form.onsubmit = (e) => {
     e.preventDefault();
     const f = formData(form);
-    const item = { id: dp?.id || newId('d'), name: f.name, bank: f.bank, purpose: f.purpose, note: f.note };
+    const item = { id: dp?.id || newId('d'), name: f.name.trim() || dp?.name || f.bank.trim() || `Depot ${d.depot.depots.length + 1}`, bank: f.bank, purpose: f.purpose, note: f.note };
     busy(form.querySelector('.primary'), () =>
       store.mutate((data) => {
         if (data.depot.depots.some((x) => x.id !== item.id && x.name.toLowerCase() === item.name.toLowerCase())) throw new Error('Es gibt schon ein Depot mit diesem Namen.');
@@ -736,7 +747,7 @@ function openWatch(symbol) {
         <label>Einstiegsmarke (Kurs)<input name="entryPrice" type="number" step="any" min="0" value="${esc(w?.entryPrice ?? '')}"></label>
         <label>Typ<select name="type">${['Aktie', 'ETF', 'Fonds', 'Andere'].map((t) => `<option ${w?.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       </div>
-      <label>Kaufgrund / These<textarea name="reason" rows="3" required>${esc(w?.reason || '')}</textarea></label>
+      <label>Kaufgrund / These<textarea name="reason" rows="3">${esc(w?.reason || '')}</textarea></label>
       <p class="row-between">${w ? '<button type="button" class="btn danger" data-act="del">Entfernen</button>' : '<span></span>'}<button class="btn primary">Speichern</button></p>
     </form>`);
   const form = dlg.querySelector('form');
@@ -785,7 +796,7 @@ function viewRules() {
                   .map(
                     (r) => `<li class="${r.enabled ? '' : 'off'}">
                 <label class="switch" title="ein/aus"><input type="checkbox" data-toggle="${esc(r.id)}" ${r.enabled ? 'checked' : ''}><span></span></label>
-                <div class="grow"><strong>${esc(RULE_TYPES[r.type].label)}</strong><br>${esc(describeRule(r, depots()))}${r.note ? `<br><small class="muted">${esc(r.note)}</small>` : ''}</div>
+                <div class="grow"><strong>${esc(RULE_TYPES[r.type].label)}</strong>${validateRule(r).length ? ` <span class="chip warn" title="${esc(validateRule(r).join(' '))}">Entwurf, unvollständig</span>` : ''}<br>${esc(describeRule(r, depots()))}${r.note ? `<br><small class="muted">${esc(r.note)}</small>` : ''}</div>
                 <button class="btn small" data-edit="${esc(r.id)}">Bearbeiten</button>
               </li>`,
                   )
@@ -801,6 +812,11 @@ function viewRules() {
     (cb) =>
       (cb.onchange = () => {
         const id = cb.dataset.toggle;
+        const errs = validateRule(store.data.rules.rules.find((x) => x.id === id) || {});
+        if (cb.checked && errs.length) {
+          cb.checked = false;
+          return toast(`Erst ergänzen, dann einschalten: ${errs.join(' ')}`, 'err');
+        }
         busy(null, () =>
           store.mutate((data) => {
             const r = data.rules.rules.find((x) => x.id === id);
@@ -906,11 +922,9 @@ function openRule(id, { preset = null, source = null, onSaved = null } = {}) {
       createdAt: existing?.createdAt || now,
       updatedAt: now,
     };
+    // Unvollständige Regeln werden als ausgeschalteter Entwurf gespeichert.
     const errs = validateRule(rule);
-    if (errs.length) {
-      form.querySelector('.errors').innerHTML = errs.map((x) => `<p class="note warn">${esc(x)}</p>`).join('');
-      return;
-    }
+    if (errs.length) rule.enabled = false;
     busy(form.querySelector('.primary'), () =>
       store.mutate((data) => {
         const i = data.rules.rules.findIndex((x) => x.id === rule.id);
@@ -921,7 +935,8 @@ function openRule(id, { preset = null, source = null, onSaved = null } = {}) {
       }, `Regel ${existing ? 'geändert' : 'neu'}: ${def.label}`),
     ).then(() => {
       dlg.close();
-      toast('Regel gespeichert. Sie gilt ab dem nächsten Prüflauf.');
+      if (errs.length) toast(`Als Entwurf gespeichert (ausgeschaltet). Noch offen: ${errs.join(' ')}`, 'warn');
+      else toast(rule.enabled ? 'Regel gespeichert. Sie gilt ab dem nächsten Prüflauf.' : 'Regel gespeichert (ausgeschaltet).');
       if (onSaved) onSaved(rule);
       else render();
     }, () => {});
@@ -963,11 +978,11 @@ function viewJournal() {
                 if (e.kind === 'trade')
                   body = `<strong>${e.side === 'buy' ? 'Kauf' : 'Verkauf'} ${num(e.shares, e.shares % 1 ? 4 : 0)} ${esc(e.symbol)}</strong> zu ${num(e.price)} ${esc(e.currency)} · CHF ${chf(e.amountChf)}
                   ${typeof e.realizedChf === 'number' ? ` · realisiert <span class="${cls(e.realizedChf)}">CHF ${chf(e.realizedChf)}</span>` : ''}
-                  ${e.ruleBreak ? ' <span class="chip st-triggered">Regelbruch</span>' : ` <span class="chip st-none">Regel: ${esc(e.ruleText || '')}</span>`}
-                  <br><small class="muted">These gültig: ${esc(e.checklist?.thesisValid)} · Ausstieg: ${esc(e.checklist?.exitPlan)} · Stimmung: ${esc(e.checklist?.mood)} · Grund: ${esc(e.checklist?.reason)}</small>`;
+                  ${e.ruleBreak ? ' <span class="chip st-triggered">Regelbruch</span>' : ` <span class="chip st-none">Regel: ${esc(e.ruleText || '')}</span>`}${e.checklistMissing?.length ? ` <span class="chip warn">Checkliste unvollständig</span>` : ''}
+                  <br><small class="muted">These gültig: ${esc(e.checklist?.thesisValid || '–')} · Ausstieg: ${esc(e.checklist?.exitPlan || '–')} · Stimmung: ${esc(e.checklist?.mood || '–')} · Grund: ${esc(e.checklist?.reason || '–')}</small>`;
                 else if (e.kind === 'depot_change') body = `Depot ${esc(e.action)}: <strong>${esc(e.summary)}</strong>`;
                 else if (e.kind === 'rule_change') body = `Regel ${esc(e.action)}: ${esc(e.summary)}`;
-                else if (e.kind === 'correction') body = `Korrektur <strong>${esc(e.symbol)}</strong>: ${esc(e.reason)}${e.after ? ` · neu ${num(e.after.shares, 0)} Stück, Einstand ${num(e.after.costPrice)}` : ' · Position entfernt'}`;
+                else if (e.kind === 'correction') body = `Korrektur <strong>${esc(e.symbol)}</strong>: ${esc(e.reason)}${e.after ? ` · neu ${e.after.shares == null ? '? ' : num(e.after.shares, 0)} Stück, Einstand ${num(e.after.costPrice)}` : ' · Position entfernt'}`;
                 else body = esc(e.text || '');
                 if (multiDepot() && e.depotId) body += ` <span class="chip">${esc(depotName(e.depotId))}</span>`;
                 return `<li><span class="when">${date(e.date)}</span><span class="chip">${label[e.kind] || e.kind}</span><div>${body}</div></li>`;
