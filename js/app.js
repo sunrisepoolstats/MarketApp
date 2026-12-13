@@ -3,7 +3,8 @@ import { loadSettings, saveSettings, clearSettings, Repo } from './github.js';
 import { esc, num, chf, pct, cls, date, dateTime, toast, modal, formData, busy } from './ui.js';
 import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filterPositions, groupTotals } from './engine/portfolio.js';
 import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps, appliesTo } from './engine/rules.js';
-import { viewChat, viewChatSettings } from './chat.js';
+import { viewChat, viewChatSettings, loadClaudeSettings, saveClaudeSettings } from './chat.js';
+import { showTransfer, scanTransfer } from './transfer.js';
 
 const main = document.getElementById('main');
 const ROUTES = {
@@ -58,9 +59,11 @@ function viewWelcome() {
     <section class="card">
       <h1>Willkommen bei MarketApp</h1>
       <p>Die App ist noch nicht mit deinem privaten Daten-Repository verbunden. Gib einmal pro Gerät deinen Zugriffsschlüssel ein; er bleibt nur in diesem Browser gespeichert.</p>
-      <p><a class="btn primary" href="#/einstellungen">Verbindung einrichten</a></p>
+      <p><a class="btn primary" href="#/einstellungen">Verbindung einrichten</a> <button class="btn" id="scan">QR-Code scannen</button></p>
+      <p class="muted small">Ist die App auf dem Computer schon eingerichtet? Dort unter ⚙︎ «Auf das Handy übertragen» wählen und hier den QR-Code scannen.</p>
       <p class="muted">Wie du den Schlüssel erstellst, steht in der <a href="https://github.com/sunrisepoolstats/MarketApp/blob/main/docs/ANLEITUNG.md" target="_blank" rel="noopener">Anleitung</a>.</p>
     </section>`;
+  document.getElementById('scan').onclick = () => scanTransfer(applyTransfer);
 }
 
 function viewError() {
@@ -989,6 +992,30 @@ function viewStats() {
     </section>`;
 }
 
+// ---------- Übertragung von einem anderen Gerät ----------
+
+async function applyTransfer(payload) {
+  const got = [];
+  if (payload.gh?.token) {
+    try {
+      await new Repo({ ...loadSettings(), ...payload.gh }).headSha();
+    } catch (err) {
+      return toast(`GitHub-Zugang funktioniert nicht: ${err.message}`, 'err');
+    }
+    saveSettings({ ...loadSettings(), ...payload.gh });
+    got.push('GitHub-Zugang');
+  }
+  if (payload.claude?.apiKey) {
+    saveClaudeSettings({ ...loadClaudeSettings(), ...payload.claude });
+    got.push('Claude-Schlüssel');
+  }
+  if (!got.length) return toast('Der QR-Code enthielt keine Schlüssel.', 'err');
+  toast(`Übernommen: ${got.join(' und ')}`);
+  if (payload.gh) await loadData();
+  location.hash = '#/';
+  render();
+}
+
 // ---------- Einstellungen ----------
 
 function viewSettings() {
@@ -1008,10 +1035,38 @@ function viewSettings() {
     </section>
     <section class="card" id="chatsettings"></section>
     <section class="card">
+      <h2>Auf ein anderes Gerät übertragen</h2>
+      <p class="muted">Überträgt die Schlüssel per QR-Code, ohne Abtippen und ohne fremden Server. Der QR-Code ist verschlüsselt; auf dem anderen Gerät tippst du zusätzlich einen Code ein, der nur hier auf dem Bildschirm steht.</p>
+      <form class="form" id="tf">
+        <label class="inline"><input type="checkbox" name="gh" ${s.token ? 'checked' : 'disabled'}> Zugang zum Daten-Repository (GitHub)</label>
+        <label class="inline"><input type="checkbox" name="claude" ${loadClaudeSettings().apiKey ? 'checked' : 'disabled'}> Claude-Schlüssel für den Chat</label>
+        <p class="row-between"><button type="button" class="btn" id="tscan">Hier einen QR-Code scannen</button><button class="btn primary">QR-Code anzeigen</button></p>
+      </form>
+    </section>
+    <section class="card">
       <h2>Über diese Version</h2>
       <p class="muted">MarketApp Version 1.1. Die App entscheidet nichts und gibt keine Anlageempfehlung; sie zeigt nur, was deine eigenen Regeln verlangen.</p>
     </section>`;
   viewChatSettings(document.getElementById('chatsettings'));
+  document.getElementById('tscan').onclick = () => scanTransfer(applyTransfer);
+  document.getElementById('tf').onsubmit = (e) => {
+    e.preventDefault();
+    const f = formData(e.target);
+    const payload = {};
+    const labels = [];
+    const cur = loadSettings();
+    if (f.gh && cur.token) {
+      payload.gh = { owner: cur.owner, repo: cur.repo, branch: cur.branch, token: cur.token };
+      labels.push('GitHub-Zugang');
+    }
+    const cl = loadClaudeSettings();
+    if (f.claude && cl.apiKey) {
+      payload.claude = { apiKey: cl.apiKey, model: cl.model, maxSearches: cl.maxSearches };
+      labels.push('Claude-Schlüssel');
+    }
+    if (!labels.length) return toast('Nichts ausgewählt.', 'err');
+    showTransfer(payload, labels).catch((err) => toast(err.message, 'err'));
+  };
   const form = document.getElementById('f');
   form.onsubmit = async (e) => {
     e.preventDefault();

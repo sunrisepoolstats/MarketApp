@@ -55,7 +55,7 @@ export function loadClaudeSettings() {
   }
 }
 
-function saveClaudeSettings(s) {
+export function saveClaudeSettings(s) {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
 }
 
