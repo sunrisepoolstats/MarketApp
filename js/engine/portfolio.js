@@ -47,7 +47,7 @@ export function groupTotals(depot, quotes = {}, fx = {}, by = 'depot') {
   for (const dp of depot.depots) {
     const key = by === 'depot' ? dp.id : dp[by] || '';
     const label = by === 'depot' ? dp.name : dp[by] || '(ohne Angabe)';
-    if (!groups.has(key)) groups.set(key, { key, label, depots: [], positions: 0, valueChf: 0, costChf: 0 });
+    if (!groups.has(key)) groups.set(key, { key, label, depots: [], positions: 0, valueChf: 0, costChf: 0, costedValueChf: 0 });
     groups.get(key).depots.push(dp.id);
   }
   const byDepot = new Map(depot.depots.map((dp) => [dp.id, by === 'depot' ? dp.id : dp[by] || '']));
@@ -56,18 +56,37 @@ export function groupTotals(depot, quotes = {}, fx = {}, by = 'depot') {
     if (!g) continue;
     g.positions++;
     g.valueChf += r.valueChf ?? 0;
-    g.costChf += r.costChf ?? 0;
+    if (r.valueChf != null && known(r.costChf)) {
+      g.costChf += r.costChf;
+      g.costedValueChf += r.valueChf;
+    }
   }
-  return [...groups.values()].map((g) => ({
+  return [...groups.values()].map(({ costedValueChf, ...g }) => ({
     ...g,
-    pnlChf: g.valueChf - g.costChf,
-    pnlPct: g.costChf > 0 ? ((g.valueChf - g.costChf) / g.costChf) * 100 : null,
+    pnlChf: costedValueChf - g.costChf,
+    pnlPct: g.costChf > 0 ? ((costedValueChf - g.costChf) / g.costChf) * 100 : null,
     sharePct: v.totalChf > 0 ? (g.valueChf / v.totalChf) * 100 : null,
   }));
 }
 
+/**
+ * Welche Angaben einer Position fehlen noch? Unvollständige Positionen dürfen
+ * gespeichert werden; fehlende Werte fliessen nicht in Summen und Regeln ein.
+ */
+export function missingFields(p) {
+  const m = [];
+  if (!(typeof p.shares === 'number' && Number.isFinite(p.shares))) m.push('Anzahl');
+  if (!(typeof p.costPrice === 'number' && Number.isFinite(p.costPrice))) m.push('Einstandskurs');
+  else if (!(typeof p.costChf === 'number' && Number.isFinite(p.costChf))) m.push('Einstand CHF');
+  if (!p.currency) m.push('Währung');
+  return m;
+}
+
+const known = (x) => typeof x === 'number' && Number.isFinite(x);
+
 export function fxRate(fx, currency) {
-  if (!currency || currency === 'CHF') return 1;
+  if (!currency) return null;
+  if (currency === 'CHF') return 1;
   const r = fx?.[currency];
   return typeof r === 'number' && r > 0 ? r : null;
 }
@@ -83,19 +102,23 @@ export function valuate(positions, quotes = {}, fx = {}) {
     const q = quotes[p.symbol];
     const price = q?.close ?? null;
     const rate = fxRate(fx, p.currency);
-    const valueLocal = price != null ? price * p.shares : null;
+    const valueLocal = price != null && known(p.shares) ? price * p.shares : null;
     const valueChf = valueLocal != null && rate != null ? valueLocal * rate : null;
     const hasCost = p.costPrice > 0;
     const pnlPct = price != null && hasCost ? (price / p.costPrice - 1) * 100 : null;
     const pnlChf = valueChf != null && p.costChf > 0 ? valueChf - p.costChf : null;
     const pnlPctChf = pnlChf != null ? (pnlChf / p.costChf) * 100 : null;
-    return { ...p, price, priceDate: q?.date ?? null, changePct: q?.changePct ?? null, valueLocal, valueChf, pnlPct, pnlChf, pnlPctChf, fx: rate };
+    const incomplete = missingFields(p);
+    return { ...p, price, priceDate: q?.date ?? null, changePct: q?.changePct ?? null, valueLocal, valueChf, pnlPct, pnlChf, pnlPctChf, fx: rate, incomplete };
   });
   const totalChf = rows.reduce((s, r) => s + (r.valueChf ?? 0), 0);
-  const costTotalChf = rows.reduce((s, r) => s + (r.costChf ?? 0), 0);
+  // Einstand nur dort zählen, wo auch ein Wert da ist; sonst wäre der Gewinn verzerrt.
+  const both = rows.filter((r) => r.valueChf != null && known(r.costChf));
+  const costTotalChf = both.reduce((s, r) => s + r.costChf, 0);
   for (const r of rows) r.weightPct = totalChf > 0 && r.valueChf != null ? (r.valueChf / totalChf) * 100 : null;
-  const missing = rows.filter((r) => r.valueChf == null).map((r) => r.symbol);
-  return { rows, totalChf, costTotalChf, pnlChf: totalChf - costTotalChf, missing };
+  const missing = rows.filter((r) => r.valueChf == null && known(r.shares)).map((r) => r.symbol);
+  const incomplete = rows.filter((r) => r.incomplete.length).map((r) => r.symbol);
+  return { rows, totalChf, costTotalChf, pnlChf: both.reduce((s, r) => s + r.valueChf, 0) - costTotalChf, missing, incomplete };
 }
 
 const round = (x, d = 6) => Math.round(x * 10 ** d) / 10 ** d;
@@ -140,19 +163,24 @@ export function applyTrade(depot, trade) {
       });
     } else {
       const p = positions[idx];
+      if (!known(p.shares)) throw new Error(`Bei ${p.symbol} fehlt die Anzahl. Bitte zuerst über «Korrigieren» ergänzen.`);
       const newShares = p.shares + qty;
-      p.costPrice = round((p.shares * p.costPrice + qty * price) / newShares);
-      p.costChf = round((p.costChf || 0) + addChf, 2);
+      // Fehlt der bisherige Einstand, bleibt der Durchschnitt unbekannt.
+      p.costPrice = known(p.costPrice) ? round((p.shares * p.costPrice + qty * price) / newShares) : null;
+      p.costChf = known(p.costChf) ? round(p.costChf + addChf, 2) : null;
       p.shares = newShares;
     }
   } else if (trade.side === 'sell') {
     if (idx === -1) throw new Error(`${trade.symbol} ist nicht im Depot «${depotName}».`);
     const p = positions[idx];
+    if (!known(p.shares)) throw new Error(`Bei ${p.symbol} fehlt die Anzahl. Bitte zuerst über «Korrigieren» ergänzen.`);
     if (qty > p.shares + 1e-9) throw new Error(`Es sind nur ${p.shares} Stück ${p.symbol} im Depot «${depotName}».`);
-    const soldCostChf = (p.costChf || 0) * (qty / p.shares);
-    realizedChf = round(qty * price * rate - fees - soldCostChf, 2);
+    if (known(p.costChf)) {
+      const soldCostChf = p.costChf * (qty / p.shares);
+      realizedChf = round(qty * price * rate - fees - soldCostChf, 2);
+      p.costChf = round(p.costChf - soldCostChf, 2);
+    } // ohne bekannten Einstand bleibt der realisierte Gewinn offen (null)
     p.shares = round(p.shares - qty);
-    p.costChf = round((p.costChf || 0) - soldCostChf, 2);
     if (p.shares <= 1e-9) positions.splice(idx, 1);
   } else {
     throw new Error('Unbekannte Trade-Richtung.');

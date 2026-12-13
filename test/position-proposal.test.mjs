@@ -21,11 +21,15 @@ test('Neue Position: vollständig, CHF wird mit heutigem Kurs geschätzt', () =>
   assert.equal(r.estimatedChf, true);
 });
 
-test('Neue Position mit fehlenden Angaben wird abgelehnt', () => {
+test('Neue Position ohne Anzahl und Einstand ist erlaubt, nur die Währung ist Pflicht', () => {
   const r = positionFromProposal({ action: 'add', depot_id: 'd2', symbol: 'CCC', reason: 'x' }, depot, fx);
-  assert.ok(r.errors.some((e) => e.includes('yahoo')));
-  assert.ok(r.errors.some((e) => e.includes('Währung')));
-  assert.ok(r.errors.some((e) => e.includes('Anzahl')));
+  assert.deepEqual(r.errors, ['Währung fehlt.']);
+  const ok = positionFromProposal({ action: 'add', depot_id: 'd2', symbol: 'CCC', currency: 'USD', reason: 'x' }, depot, fx);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.after.yahoo, 'CCC');
+  assert.equal(ok.after.shares, null);
+  assert.equal(ok.after.costChf, null);
+  assert.equal(ok.estimatedChf, false);
 });
 
 test('Korrektur: nur Einstandskurs, CHF wird neu geschätzt, Rest bleibt', () => {

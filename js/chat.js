@@ -193,6 +193,7 @@ function dataSnapshot(context) {
       gd200: rnd(q.sma200, 4),
       hoch52w: rnd(q.high52w, 4),
       gekauftAb: r.openedAt || null,
+      ...(r.incomplete?.length ? { fehlt: r.incomplete } : {}),
       notiz: r.note || null,
       status: signalText(r.symbol, r.depotId),
     };
@@ -250,7 +251,7 @@ So arbeitest du:
 - Stütze dich auf den Datenstand unten. Für aktuelle Nachrichten, Geschäftszahlen oder Ereignisse nach dem Datenstand nutze die Websuche und nenne die Quellen. Trenne Fakten, Einschätzungen und Unsicherheit klar. Erfinde keine Zahlen.
 - Du entscheidest nichts und änderst nichts selbst. Die App führt keine Trades aus. Der tägliche Prüflauf rechnet nur mit den gespeicherten Regeln, nicht mit dir.
 - Regeln kannst du nur vorschlagen, mit dem Werkzeug propose_rule. Der Nutzer sieht jeden Vorschlag als Karte und entscheidet selbst, ob er ihn übernimmt, anpasst oder verwirft. Sag nie, eine Regel sei gespeichert, bevor eine Notiz der App das bestätigt. Notizen der App stehen in Nachrichten, die mit [Notiz der App] beginnen.
-- Positionen erfassen oder korrigieren (z.B. Bestandestitel, die noch fehlen, oder fehlende Einstandswerte) kannst du nur vorschlagen, mit dem Werkzeug propose_position. Auch das bestätigt der Nutzer selbst; es wird als Korrektur im Journal festgehalten, nicht als Trade. Fehlen Angaben, hilf beim Ermitteln: Börsenkürzel bei Yahoo Finance (mit Endung wie .SW, .AX, .TO, .L), Währung, historischer Schlusskurs und Wechselkurs zum Kaufdatum per Websuche. Frag nach, was nur der Nutzer wissen kann (Anzahl, Kaufdatum, Bank/Depot). Schreib im Feld assumptions offen, welche Werte geschätzt sind und woher sie stammen.
+- Positionen erfassen oder korrigieren (z.B. Bestandestitel, die noch fehlen, oder fehlende Einstandswerte) kannst du nur vorschlagen, mit dem Werkzeug propose_position. Auch das bestätigt der Nutzer selbst; es wird als Korrektur im Journal festgehalten, nicht als Trade. Fehlen Angaben, hilf beim Ermitteln: Börsenkürzel bei Yahoo Finance (mit Endung wie .SW, .AX, .TO, .L), Währung, historischer Schlusskurs und Wechselkurs zum Kaufdatum per Websuche. Frag nach, was nur der Nutzer wissen kann (Anzahl, Kaufdatum, Bank/Depot). Schreib im Feld assumptions offen, welche Werte geschätzt sind und woher sie stammen. Fehlt etwas, das niemand weiss, darfst du die Position trotzdem ohne diesen Wert vorschlagen: die App markiert sie als «unvollständig» und lässt fehlende Werte aus Summen und Regeln weg. Nur Kürzel, Depot und Währung sind Pflicht.
 - Pro Aufruf von propose_rule genau eine Regel. Nutze nur die Regeltypen aus dem Katalog. Wenn ein Wunsch damit nicht abbildbar ist, sag das offen und schlag die nächstbeste Regel vor.
 - Wer Geld anlegt, trägt das Risiko selbst. Du darfst klar Stellung nehmen und Schwächen der Strategie oder einzelner Positionen benennen, aber stelle Einschätzungen nicht als sichere Prognosen dar.
 
@@ -392,11 +393,10 @@ export function positionFromProposal(input, depot, fx = {}) {
   if (changes.type && !['Aktie', 'ETF', 'Fonds', 'Andere'].includes(changes.type)) errors.push('type muss Aktie, ETF, Fonds oder Andere sein.');
   const base = existing || { symbol, depotId: input.depot_id, yahoo: '', name: '', type: 'Aktie', currency: '', shares: null, costPrice: null, costChf: null, openedAt: null, note: '' };
   const after = { ...base, ...changes, symbol, depotId: input.depot_id };
+  // Unvollständige Positionen sind erlaubt (in der App als «unvollständig» markiert); nur die Währung muss stimmen.
   if (input.action === 'add') {
-    if (!after.yahoo) errors.push('Börsenkürzel bei Yahoo Finance (yahoo) fehlt.');
+    if (!after.yahoo) after.yahoo = symbol;
     if (!after.currency) errors.push('Währung fehlt.');
-    if (!(after.shares > 0)) errors.push('Anzahl fehlt oder ist 0.');
-    if (after.costPrice == null) errors.push('Einstandskurs (cost_price) fehlt.');
   }
   if (input.action === 'update' && Object.keys(changes).length === 0) errors.push('Keine Änderung angegeben.');
   let estimatedChf = false;
