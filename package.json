@@ -1,0 +1,11 @@
+{
+  "name": "marketapp",
+  "private": true,
+  "type": "module",
+  "description": "MarketApp: Depot, Regeln, Journal und täglicher Prüflauf",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "serve": "npx --yes http-server -p 8080 -c-1 ."
+  },
+  "engines": { "node": ">=20" }
+}

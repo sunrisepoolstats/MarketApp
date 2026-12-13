@@ -1,0 +1,12 @@
+{
+  "note": "Erfundenes Testdepot. Echte Depotdaten gehören nur ins private Daten-Repository.",
+  "positions": [
+    { "symbol": "UPX", "yahoo": "UPX", "name": "Test Up Inc", "type": "Aktie", "currency": "USD", "broker": "", "shares": 20, "costPrice": 100, "costChf": 1600, "openedAt": null, "note": "" },
+    { "symbol": "DWN", "yahoo": "DWN", "name": "Test Down Corp", "type": "Aktie", "currency": "USD", "broker": "", "shares": 1, "costPrice": 1000, "costChf": 900, "openedAt": null, "note": "" },
+    { "symbol": "MIN", "yahoo": "MIN.AX", "name": "Test Mining", "type": "Aktie", "currency": "AUD", "broker": "", "shares": 500, "costPrice": 3, "costChf": 800, "openedAt": null, "note": "" },
+    { "symbol": "LON", "yahoo": "LON.L", "name": "Test London", "type": "Aktie", "currency": "GBP", "broker": "", "shares": 5000, "costPrice": 0.2, "costChf": 1050, "openedAt": null, "note": "" },
+    { "symbol": "TOR", "yahoo": "TOR.TO", "name": "Test Toronto", "type": "Aktie", "currency": "CAD", "broker": "", "shares": 100, "costPrice": 20, "costChf": 1150, "openedAt": null, "note": "" },
+    { "symbol": "MISS", "yahoo": "MISS", "name": "Unbekanntes Kürzel", "type": "Aktie", "currency": "USD", "broker": "", "shares": 10, "costPrice": 50, "costChf": 400, "openedAt": null, "note": "" },
+    { "symbol": "SPIN", "yahoo": "SPIN.AX", "name": "Abspaltung", "type": "Aktie", "currency": "AUD", "broker": "", "shares": 200, "costPrice": 0, "costChf": 0, "openedAt": null, "note": "Einstand 0" }
+  ]
+}
