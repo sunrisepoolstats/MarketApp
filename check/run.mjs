@@ -155,10 +155,34 @@ export async function main() {
   for (const l of lines) console.log(`Neu: ${l}`);
 
   let message = null;
-  if (lines.length) message = { title: `MarketApp: ${lines.length === 1 ? '1 Regel' : `${lines.length} Regeln`} ausgelöst`, body: lines.join('\n'), tags: 'chart_with_upwards_trend' };
+  const daily = rules.notify?.dailyReport ? dailyReport({ depot, quotes, fx, result, triggered, problems, instruments }) : null;
+  if (lines.length) message = { title: `MarketApp: ${lines.length === 1 ? '1 Regel' : `${lines.length} Regeln`} ausgelöst`, body: lines.join('\n') + (daily ? `\n\n${daily}` : ''), tags: 'chart_with_upwards_trend' };
   else if (failedAll) message = { title: 'MarketApp: Prüflauf ohne Kurse', body: 'Die Kurse konnten heute nicht geladen werden. Details im Daten-Repository unter Actions.', tags: 'warning' };
+  else if (daily) message = { title: `MarketApp: Tagesbericht ${today.split('-').reverse().join('.')}`, body: daily, tags: 'memo' };
   if (message) await notify(message);
   return { signals, prices, message };
+}
+
+/** Kurzer Tagesbericht ohne Beträge: Titel, Signale, Tagesveränderung in %. */
+export function dailyReport({ depot, quotes, fx, result, triggered, problems, instruments }) {
+  const near = result.items.filter((i) => i.status === 'watch').length;
+  // Tagesveränderung des Depots in % (Wert heute gegen Wert zum Vortagesschluss, in CHF zum heutigen Kurs)
+  let now = 0;
+  let prev = 0;
+  for (const p of depot.positions) {
+    const q = quotes[p.symbol];
+    const r = p.currency === 'CHF' ? 1 : fx[p.currency];
+    if (!q || q.stale || q.close == null || q.prevClose == null || !r || !(p.shares > 0)) continue;
+    now += p.shares * q.close * r;
+    prev += p.shares * q.prevClose * r;
+  }
+  const lines = [];
+  const chg = prev > 0 ? ((now / prev - 1) * 100).toFixed(1) : null;
+  lines.push(`${instruments.size} Titel geprüft${chg != null ? `, Depot heute ${chg > 0 ? '+' : ''}${chg} %` : ''}.`);
+  lines.push(triggered.length ? `${triggered.length} ${triggered.length === 1 ? 'Regel ausgelöst' : 'Regeln ausgelöst'} (Details in der App).` : 'Keine Regel ausgelöst. Nichts tun.');
+  if (near) lines.push(`${near} ${near === 1 ? 'Titel' : 'Titel'} in der Nähe einer Schwelle.`);
+  if (problems.length) lines.push(`${problems.length} ${problems.length === 1 ? 'Hinweis' : 'Hinweise'} zu Kursen (siehe App).`);
+  return lines.join('\n');
 }
 
 async function notify({ title, body, tags }) {

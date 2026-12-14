@@ -90,3 +90,17 @@ test('Neustart (Standard): Prüflauf setzt fehlende Startkurse und misst Regeln 
   run(dir, fixture, '2026-12-15');
   assert.equal(JSON.parse(readFileSync(join(dir, 'depot.json'), 'utf8')).positions.find((p) => p.symbol === 'UPX').startPrice, upx.startPrice);
 });
+
+test('Tagesbericht: Meldung auch ohne neue Signale, ohne Beträge', () => {
+  const { dir, fixture } = setup('start');
+  // ohne Schalter: zweiter Lauf meldet nichts
+  run(dir, fixture, '2026-12-14');
+  assert.doesNotMatch(run(dir, fixture, '2026-12-15'), /Tagesbericht/);
+  const rules = JSON.parse(readFileSync(join(dir, 'rules.json'), 'utf8'));
+  writeFileSync(join(dir, 'rules.json'), JSON.stringify({ ...rules, notify: { dailyReport: true } }));
+  const out = run(dir, fixture, '2026-12-16');
+  assert.match(out, /MarketApp: Tagesbericht 16\.12\.2026/);
+  assert.match(out, /Titel geprüft, Depot heute [+-]?\d+\.\d %/);
+  const body = out.slice(out.indexOf('Tagesbericht')).split('\n').slice(1).join('\n');
+  assert.doesNotMatch(body.replace(/[+-]?\d+\.\d %/g, ''), /\d+\.\d/, 'keine Beträge');
+});
