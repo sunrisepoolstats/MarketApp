@@ -63,6 +63,14 @@ async function ensureStartPrices() {
   }
 }
 
+/** Uhrzeit des Prüflaufs (Mo–Fr 22:30 UTC) in lokaler Zeit, z.B. «23:30 Uhr». */
+function runTimeLocal() {
+  const d = new Date(Date.UTC(2026, 0, 5, 22, 30));
+  const now = new Date();
+  d.setUTCFullYear(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return `${d.toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' })} Uhr`;
+}
+
 /** Basis-Einstellung des Depots einer Position. */
 const depotBasis = (depotId) => basisMap(store.data.depot.depots).get(depotId) || 'start';
 const BASIS_LABEL = { start: 'Startkurs', cost: 'Einstand' };
@@ -1169,6 +1177,12 @@ function viewSettings() {
         <p class="row-between"><button type="button" class="btn danger" id="forget">Schlüssel vergessen</button><button class="btn primary">Speichern und verbinden</button></p>
       </form>
     </section>
+    ${store.data ? `<section class="card">
+      <h2>Push-Meldungen</h2>
+      <p class="muted">Der Prüflauf läuft Montag bis Freitag um ${runTimeLocal()} (nach Börsenschluss in New York). Ohne Tagesbericht kommt eine Meldung nur, wenn eine Regel neu auslöst.</p>
+      <label class="inline"><input type="checkbox" id="daily" ${store.data.rules.notify?.dailyReport ? 'checked' : ''}> Tagesbericht: nach jedem Prüflauf eine kurze Meldung, auch wenn nichts ausgelöst hat</label>
+      <p class="muted small">Die Meldung enthält keine Beträge, nur Anzahl Titel, Signale und die Tagesveränderung in Prozent. Gilt ab dem nächsten Prüflauf.</p>
+    </section>` : ''}
     <section class="card" id="chatsettings"></section>
     <section class="card">
       <h2>Auf ein anderes Gerät übertragen</h2>
@@ -1184,6 +1198,17 @@ function viewSettings() {
       <p class="muted">MarketApp Version 1.1. Die App entscheidet nichts und gibt keine Anlageempfehlung; sie zeigt nur, was deine eigenen Regeln verlangen.</p>
     </section>`;
   viewChatSettings(document.getElementById('chatsettings'));
+  const daily = document.getElementById('daily');
+  if (daily)
+    daily.onchange = () =>
+      busy(null, () =>
+        store.mutate((data) => {
+          data.rules.notify = { ...(data.rules.notify || {}), dailyReport: daily.checked };
+        }, `Tagesbericht ${daily.checked ? 'ein' : 'aus'}`),
+      ).then(
+        () => toast(daily.checked ? 'Tagesbericht eingeschaltet. Er kommt nach dem nächsten Prüflauf.' : 'Tagesbericht ausgeschaltet.'),
+        () => (daily.checked = !daily.checked),
+      );
   document.getElementById('tscan').onclick = () => scanTransfer(applyTransfer);
   document.getElementById('tscan2').onclick = () => scanTransfer(applyTransfer);
   document.getElementById('tf').onsubmit = (e) => {
