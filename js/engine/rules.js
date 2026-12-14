@@ -60,10 +60,10 @@ export const RULE_TYPES = {
   },
   below_cost_steps: {
     group: 'nachkauf',
-    label: 'Kurs unter Einstand (Stufen)',
-    help: 'Nachkauf in Tranchen, wenn der Kurs die Stufen unter deinem Einstandskurs erreicht. Gilt nur für Titel im Depot mit Einstand über 0.',
+    label: 'Kurs unter Basis (Stufen)',
+    help: 'Nachkauf in Tranchen, wenn der Kurs die Stufen unter der Basis erreicht. Basis ist je nach Depot-Einstellung der Startkurs (Neustart) oder der Einstand.',
     params: [
-      { key: 'steps', label: 'Stufen in % unter Einstand (z.B. 10, 20)', type: 'steps', required: true, default: '10, 20' },
+      { key: 'steps', label: 'Stufen in % unter Basis (z.B. 10, 20)', type: 'steps', required: true, default: '10, 20' },
       { key: 'tranche', label: 'Tranchengrösse', type: 'number', min: 0, step: 'any', default: 500 },
       { key: 'trancheUnit', label: 'Einheit der Tranche', type: 'select', options: [['chf', 'CHF'], ['shares', 'Stück']], default: 'chf' },
     ],
@@ -78,18 +78,18 @@ export const RULE_TYPES = {
   stop_loss: {
     group: 'verkauf',
     label: 'Stop-Loss',
-    help: 'Verkaufssignal, wenn der Kurs eine Prozentschwelle unter Einstand oder eine feste Marke erreicht.',
+    help: 'Verkaufssignal, wenn der Kurs eine Prozentschwelle unter der Basis (Startkurs oder Einstand) oder eine feste Marke erreicht.',
     params: [
-      { key: 'mode', label: 'Art', type: 'select', options: [['pct', '% unter Einstand'], ['level', 'feste Kursmarke']], default: 'pct' },
+      { key: 'mode', label: 'Art', type: 'select', options: [['pct', '% unter Basis'], ['level', 'feste Kursmarke']], default: 'pct' },
       { key: 'value', label: 'Wert (% oder Kurs in Originalwährung)', type: 'number', min: 0, step: 'any', required: true, default: 25 },
     ],
   },
   take_profit: {
     group: 'verkauf',
     label: 'Gewinnziel',
-    help: 'Verkaufssignal, wenn der Kurs so viele Prozent über dem Einstand liegt; ganz oder als Teilverkauf.',
+    help: 'Verkaufssignal, wenn der Kurs so viele Prozent über der Basis (Startkurs oder Einstand) liegt; ganz oder als Teilverkauf.',
     params: [
-      { key: 'pct', label: '% über Einstand', type: 'number', min: 1, step: 'any', required: true, default: 100 },
+      { key: 'pct', label: '% über Basis', type: 'number', min: 1, step: 'any', required: true, default: 100 },
       { key: 'sellPct', label: 'Davon verkaufen (% der Position)', type: 'number', min: 1, max: 100, step: 'any', default: 50 },
     ],
   },
@@ -97,7 +97,7 @@ export const RULE_TYPES = {
     group: 'verkauf',
     label: 'Trailing-Stop',
     help: 'Verkaufssignal, wenn der Kurs so viele Prozent unter den höchsten Schlusskurs seit dem Kauf fällt.',
-    params: [{ key: 'pct', label: '% unter dem Höchstkurs seit Kauf', type: 'number', min: 1, max: 99, step: 'any', required: true, default: 20 }],
+    params: [{ key: 'pct', label: '% unter dem Höchstkurs seit Kauf bzw. Stichtag', type: 'number', min: 1, max: 99, step: 'any', required: true, default: 20 }],
   },
   max_weight: {
     group: 'depot',
@@ -172,19 +172,19 @@ export function describeRule(rule, depots = null) {
       text = `Kurs ${p.pct} % oder mehr unter 52-Wochen-Hoch`;
       break;
     case 'below_cost_steps':
-      text = `Nachkauf bei ${p.steps === '?' ? '?' : parseSteps(p.steps).map((s) => `−${s} %`).join(', ')} unter Einstand` + (p.tranche ? `, Tranche ${p.tranche} ${p.trancheUnit === 'shares' ? 'Stück' : 'CHF'}` : '');
+      text = `Nachkauf bei ${p.steps === '?' ? '?' : parseSteps(p.steps).map((s) => `−${s} %`).join(', ')} unter Basis` + (p.tranche ? `, Tranche ${p.tranche} ${p.trancheUnit === 'shares' ? 'Stück' : 'CHF'}` : '');
       break;
     case 'min_gap_days':
       text = `Mindestens ${p.days} Tage zwischen zwei Käufen`;
       break;
     case 'stop_loss':
-      text = p.mode === 'level' ? `Stop-Loss bei Kurs ${fmt(p.value)}` : `Stop-Loss ${p.value} % unter Einstand`;
+      text = p.mode === 'level' ? `Stop-Loss bei Kurs ${fmt(p.value)}` : `Stop-Loss ${p.value} % unter Basis`;
       break;
     case 'take_profit':
       text = `Gewinnziel +${p.pct} %, ${p.sellPct ?? 100} % verkaufen`;
       break;
     case 'trailing_stop':
-      text = `Trailing-Stop ${p.pct} % unter Höchstkurs seit Kauf`;
+      text = `Trailing-Stop ${p.pct} % unter Höchstkurs seit Kauf/Stichtag`;
       break;
     case 'max_weight':
       text = `Höchstens ${p.pct} % des Depots pro Titel`;
@@ -226,13 +226,16 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
   // Entwürfe (unvollständige oder ausgeschaltete Regeln) zählen nie mit.
   const ruleList = (rules?.rules || []).filter((r) => r.enabled && validateRule(r).length === 0);
   const quotes = prices?.quotes || {};
-  const val = valuate(depot.positions, quotes, prices?.fx || {});
+  const val = valuate(depot.positions, quotes, prices?.fx || {}, depot.depots);
   // Gewicht pro Titel innerhalb seines eigenen Depots (Depots können verschiedene Strategien haben)
   const weightInDepot = new Map();
+  // Freier Betrag zählt zum Depotwert: Gewicht = Position / (Wertschriften + freier Betrag)
   for (const dp of depot.depots) {
-    const v = valuate(depot.positions.filter((p) => p.depotId === dp.id), quotes, prices?.fx || {});
-    for (const r of v.rows) weightInDepot.set(posKey(r), r.weightPct);
+    const v = valuate(depot.positions.filter((p) => p.depotId === dp.id), quotes, prices?.fx || {}, depot.depots);
+    const total = v.totalChf + Math.max(dp.cashChf ?? 0, 0);
+    for (const r of v.rows) weightInDepot.set(posKey(r), total > 0 && r.valueChf != null ? (r.valueChf / total) * 100 : null);
   }
+  const cashOf = new Map(depot.depots.map((x) => [x.id, x.cashChf ?? null]));
   const items = [];
   const depotNotes = [];
 
@@ -292,16 +295,16 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           break;
         }
         case 'below_cost_steps': {
-          if (kind !== 'position' || !(row.costPrice > 0)) break;
-          const drop = 1 - close / row.costPrice;
+          if (kind !== 'position' || !(row.basisPrice > 0)) break;
+          const drop = 1 - close / row.basisPrice;
           const steps = parseSteps(p.steps);
           const reached = steps.filter((s) => drop >= s / 100);
           const tr = p.tranche ? `, Tranche ${p.tranche} ${p.trancheUnit === 'shares' ? 'Stück' : 'CHF'}` : '';
           if (reached.length) {
             const s = reached.at(-1);
-            add(rule, 'nachkauf', 'triggered', `Stufe −${s} % unter Einstand erreicht (${pct(drop)})${tr}`, `step${s}`);
+            add(rule, 'nachkauf', 'triggered', `Stufe −${s} % unter ${row.basisKind === 'cost' ? 'Einstand' : 'Startkurs'} erreicht (${pct(drop)})${tr}`, `step${s}`);
           } else if (steps.length && drop >= steps[0] / 100 - NEAR) {
-            add(rule, 'nachkauf', 'near', `${pct(Math.max(drop, 0))} unter Einstand, erste Stufe −${steps[0]} %`);
+            add(rule, 'nachkauf', 'near', `${pct(Math.max(drop, 0))} unter ${row.basisKind === 'cost' ? 'Einstand' : 'Startkurs'}, erste Stufe −${steps[0]} %`);
           }
           break;
         }
@@ -309,15 +312,15 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           if (kind !== 'position') break;
           let level;
           if (p.mode === 'level') level = Number(p.value);
-          else if (row.costPrice > 0) level = row.costPrice * (1 - Number(p.value) / 100);
+          else if (row.basisPrice > 0) level = row.basisPrice * (1 - Number(p.value) / 100);
           if (!(level > 0)) break;
           if (close <= level) add(rule, 'verkauf', 'triggered', `Stop-Loss erreicht (Marke ${round4(level)})`);
           else if (close <= level * (1 + NEAR)) add(rule, 'verkauf', 'near', `Nahe Stop-Loss (Marke ${round4(level)})`);
           break;
         }
         case 'take_profit': {
-          if (kind !== 'position' || !(row.costPrice > 0)) break;
-          const target = row.costPrice * (1 + Number(p.pct) / 100);
+          if (kind !== 'position' || !(row.basisPrice > 0)) break;
+          const target = row.basisPrice * (1 + Number(p.pct) / 100);
           const part = Number(p.sellPct || 100) >= 100 ? 'ganz verkaufen' : `${p.sellPct} % verkaufen`;
           if (close >= target) add(rule, 'verkauf', 'triggered', `Gewinnziel +${p.pct} % erreicht, ${part}`);
           else if (close >= target * (1 - NEAR)) add(rule, 'verkauf', 'near', `Nahe Gewinnziel +${p.pct} %`);
@@ -359,6 +362,16 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
       if (mw && w != null && w >= Number(mw.params.pct)) blocks.push(`Gewicht bereits ${w.toFixed(1)} % (max. ${mw.params.pct} %)`);
       if (tradeLimitReached) blocks.push('Monatslimit an Trades erreicht');
       if (blocks.length) for (const s of buyish) s.blockedBy = blocks.join('; ');
+      // Reicht der freie Betrag des Depots?
+      const cash = depotId ? cashOf.get(depotId) : null;
+      if (cash != null)
+        for (const s of buyish) {
+          const r = ruleList.find((x) => x.id === s.ruleId);
+          const tranche = r?.type === 'below_cost_steps' && r.params.tranche ? (r.params.trancheUnit === 'shares' ? Number(r.params.tranche) * close * (row?.fx || 0) : Number(r.params.tranche)) : null;
+          if (cash <= 0) s.cash = 'kein freier Betrag im Depot';
+          else if (tranche && tranche > cash) s.cash = `freier Betrag CHF ${Math.round(cash)} reicht nicht für die Tranche (CHF ${Math.round(tranche)})`;
+          else s.cash = `frei im Depot: CHF ${Math.round(cash)}`;
+        }
     }
     return { signals };
   };
@@ -366,7 +379,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
   const depotName = new Map(depot.depots.map((x) => [x.id, x.name]));
   for (const row of val.rows) {
     const { signals, noPrice } = evalSymbol(row.symbol, 'position', row, quotes[row.symbol], weightInDepot.get(posKey(row)));
-    items.push({ symbol: row.symbol, name: row.name, kind: 'position', depotId: row.depotId, depotName: depotName.get(row.depotId), status: statusOf(signals), signals, noPrice: !!noPrice });
+    items.push({ symbol: row.symbol, name: row.name, kind: 'position', depotId: row.depotId, depotName: depotName.get(row.depotId), cashChf: cashOf.get(row.depotId), status: statusOf(signals), signals, noPrice: !!noPrice });
   }
   for (const wl of watchlist?.items || []) {
     if (depot.positions.some((p) => p.symbol === wl.symbol)) continue;

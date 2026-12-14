@@ -4,16 +4,20 @@
 /** Id des Depots, in das bestehende Positionen ohne Depot-Zuordnung gehören. */
 export const DEFAULT_DEPOT_ID = 'd_haupt';
 
+const known = (x) => typeof x === 'number' && Number.isFinite(x);
+
 /**
  * Bringt depot.json in das Format mit mehreren Depots, ohne Daten zu verlieren:
- * { depots: [{ id, name, bank, purpose, note }], positions: [{ ..., depotId }] }
+ * { depots: [{ id, name, bank, purpose, note, basis }], positions: [{ ..., depotId }] }
+ * basis: 'start' (Standard, «Neustart»: Regeln und G/V ab Startkurs) oder 'cost' (ab Einstand, wo bekannt).
+ * cashChf: freier Investitionsbetrag des Depots in CHF, oder null (nicht erfasst).
  * Ältere Dateien ohne depots-Liste bekommen ein Depot «Hauptdepot», alle
  * Positionen werden ihm zugeordnet. Gibt eine neue Kopie zurück.
  */
 export function normalizeDepot(depot) {
   const d = { ...(depot || {}) };
-  let depots = Array.isArray(d.depots) ? d.depots.map((x) => ({ bank: '', purpose: '', note: '', ...x })) : [];
-  if (depots.length === 0) depots = [{ id: DEFAULT_DEPOT_ID, name: 'Hauptdepot', bank: '', purpose: '', note: '' }];
+  let depots = Array.isArray(d.depots) ? d.depots.map((x) => ({ bank: '', purpose: '', note: '', ...x, basis: x.basis === 'cost' ? 'cost' : 'start', cashChf: known(x.cashChf) ? x.cashChf : null })) : [];
+  if (depots.length === 0) depots = [{ id: DEFAULT_DEPOT_ID, name: 'Hauptdepot', bank: '', purpose: '', note: '', basis: 'start', cashChf: null }];
   const ids = new Set(depots.map((x) => x.id));
   const fallback = depots[0].id;
   d.depots = depots;
@@ -42,13 +46,14 @@ export function filterPositions(depot, view) {
  * Rückgabe: [{ key, label, depots: [ids], positions, valueChf, costChf, pnlChf, pnlPct, sharePct }]
  */
 export function groupTotals(depot, quotes = {}, fx = {}, by = 'depot') {
-  const v = valuate(depot.positions, quotes, fx);
+  const v = valuate(depot.positions, quotes, fx, depot.depots);
   const groups = new Map();
   for (const dp of depot.depots) {
     const key = by === 'depot' ? dp.id : dp[by] || '';
     const label = by === 'depot' ? dp.name : dp[by] || '(ohne Angabe)';
-    if (!groups.has(key)) groups.set(key, { key, label, depots: [], positions: 0, valueChf: 0, costChf: 0, costedValueChf: 0 });
+    if (!groups.has(key)) groups.set(key, { key, label, depots: [], positions: 0, valueChf: 0, costChf: 0, costedValueChf: 0, cashChf: null });
     groups.get(key).depots.push(dp.id);
+    if (known(dp.cashChf)) groups.get(key).cashChf = (groups.get(key).cashChf ?? 0) + dp.cashChf;
   }
   const byDepot = new Map(depot.depots.map((dp) => [dp.id, by === 'depot' ? dp.id : dp[by] || '']));
   for (const r of v.rows) {
@@ -56,8 +61,8 @@ export function groupTotals(depot, quotes = {}, fx = {}, by = 'depot') {
     if (!g) continue;
     g.positions++;
     g.valueChf += r.valueChf ?? 0;
-    if (r.valueChf != null && known(r.costChf)) {
-      g.costChf += r.costChf;
+    if (r.valueChf != null && known(r.basisChf)) {
+      g.costChf += r.basisChf;
       g.costedValueChf += r.valueChf;
     }
   }
@@ -74,15 +79,65 @@ export function groupTotals(depot, quotes = {}, fx = {}, by = 'depot') {
  * gespeichert werden; fehlende Werte fliessen nicht in Summen und Regeln ein.
  */
 export function missingFields(p) {
+  // Ein unbekannter Einstand ist kein Mangel: dann gilt der Startkurs.
   const m = [];
-  if (!(typeof p.shares === 'number' && Number.isFinite(p.shares))) m.push('Anzahl');
-  if (!(typeof p.costPrice === 'number' && Number.isFinite(p.costPrice))) m.push('Einstandskurs');
-  else if (!(typeof p.costChf === 'number' && Number.isFinite(p.costChf))) m.push('Einstand CHF');
+  if (!known(p.shares)) m.push('Anzahl');
   if (!p.currency) m.push('Währung');
   return m;
 }
 
-const known = (x) => typeof x === 'number' && Number.isFinite(x);
+
+/**
+ * Bezugsgrösse einer Position für G/V und Regeln.
+ * depotBasis 'start': Startkurs (Stichtag). 'cost': Einstand, falls bekannt (> 0), sonst Startkurs.
+ * Rückgabe { kind: 'start'|'cost'|null, price, chf, since } – since ist das Datum, ab dem der
+ * Höchstkurs für den Trailing-Stop zählt.
+ */
+export function basisOf(p, depotBasis = 'start') {
+  const cost = p.costPrice > 0 ? { kind: 'cost', price: p.costPrice, chf: known(p.costChf) ? p.costChf : null, since: p.openedAt || p.startDate || null } : null;
+  const start = known(p.startPrice) && p.startPrice > 0 ? { kind: 'start', price: p.startPrice, chf: known(p.startChf) ? p.startChf : null, since: p.startDate || p.openedAt || null } : null;
+  if (depotBasis === 'cost' && cost) return cost;
+  return start || cost || { kind: null, price: null, chf: null, since: p.openedAt || null };
+}
+
+/** Basis-Einstellung pro Depot-Id. */
+export function basisMap(depots) {
+  return new Map((depots || []).map((x) => [x.id, x.basis === 'cost' ? 'cost' : 'start']));
+}
+
+/**
+ * Setzt den Startkurs einer Position auf den Schlusskurs aus quote (Stichtag = Kursdatum).
+ * force=false: nur wenn noch keiner gesetzt ist; ergänzt sonst nur einen fehlenden CHF-Betrag.
+ */
+export function withStart(p, quote, fx, { force = false } = {}) {
+  if (!force && known(p.startPrice)) {
+    if (!known(p.startChf) && known(p.shares)) {
+      const r = p.startFx ?? fxRate(fx, p.currency);
+      if (r) return { ...p, startChf: round(p.shares * p.startPrice * r, 2) };
+    }
+    return p;
+  }
+  if (!(quote?.close > 0)) return p;
+  const rate = fxRate(fx, p.currency);
+  return {
+    ...p,
+    startPrice: quote.close,
+    startDate: quote.date || null,
+    startFx: rate,
+    startChf: known(p.shares) && rate ? round(p.shares * quote.close * rate, 2) : null,
+  };
+}
+
+/** Ergänzt fehlende Startkurse aus den letzten Kursen. Rückgabe { depot, changed: [Schlüssel] }. */
+export function fillStartPrices(depot, prices) {
+  const changed = [];
+  const positions = depot.positions.map((p) => {
+    const n = withStart(p, prices?.quotes?.[p.symbol], prices?.fx || {});
+    if (n !== p) changed.push(posKey(p));
+    return n;
+  });
+  return { depot: { ...depot, positions }, changed };
+}
 
 export function fxRate(fx, currency) {
   if (!currency) return null;
@@ -97,24 +152,26 @@ export function fxRate(fx, currency) {
  * @param quotes    prices/latest.json -> quotes (nach Symbol)
  * @param fx        prices/latest.json -> fx (Währung -> CHF)
  */
-export function valuate(positions, quotes = {}, fx = {}) {
+export function valuate(positions, quotes = {}, fx = {}, depots = null) {
+  // Ohne Depotangaben gilt der Einstand (wo bekannt), sonst die Einstellung des Depots.
+  const bm = depots ? basisMap(depots) : null;
   const rows = positions.map((p) => {
+    const b = basisOf(p, bm ? bm.get(p.depotId) || 'start' : 'cost');
     const q = quotes[p.symbol];
     const price = q?.close ?? null;
     const rate = fxRate(fx, p.currency);
     const valueLocal = price != null && known(p.shares) ? price * p.shares : null;
     const valueChf = valueLocal != null && rate != null ? valueLocal * rate : null;
-    const hasCost = p.costPrice > 0;
-    const pnlPct = price != null && hasCost ? (price / p.costPrice - 1) * 100 : null;
-    const pnlChf = valueChf != null && p.costChf > 0 ? valueChf - p.costChf : null;
-    const pnlPctChf = pnlChf != null ? (pnlChf / p.costChf) * 100 : null;
+    const pnlPct = price != null && b.price > 0 ? (price / b.price - 1) * 100 : null;
+    const pnlChf = valueChf != null && b.chf > 0 ? valueChf - b.chf : null;
+    const pnlPctChf = pnlChf != null ? (pnlChf / b.chf) * 100 : null;
     const incomplete = missingFields(p);
-    return { ...p, price, priceDate: q?.date ?? null, changePct: q?.changePct ?? null, valueLocal, valueChf, pnlPct, pnlChf, pnlPctChf, fx: rate, incomplete };
+    return { ...p, price, priceDate: q?.date ?? null, changePct: q?.changePct ?? null, valueLocal, valueChf, pnlPct, pnlChf, pnlPctChf, fx: rate, incomplete, basisKind: b.kind, basisPrice: b.price, basisChf: b.chf, basisSince: b.since };
   });
   const totalChf = rows.reduce((s, r) => s + (r.valueChf ?? 0), 0);
-  // Einstand nur dort zählen, wo auch ein Wert da ist; sonst wäre der Gewinn verzerrt.
-  const both = rows.filter((r) => r.valueChf != null && known(r.costChf));
-  const costTotalChf = both.reduce((s, r) => s + r.costChf, 0);
+  // Basis nur dort zählen, wo auch ein Wert da ist; sonst wäre der Gewinn verzerrt.
+  const both = rows.filter((r) => r.valueChf != null && known(r.basisChf));
+  const costTotalChf = both.reduce((s, r) => s + r.basisChf, 0);
   for (const r of rows) r.weightPct = totalChf > 0 && r.valueChf != null ? (r.valueChf / totalChf) * 100 : null;
   const missing = rows.filter((r) => r.valueChf == null && known(r.shares)).map((r) => r.symbol);
   const incomplete = rows.filter((r) => r.incomplete.length).map((r) => r.symbol);
@@ -127,7 +184,7 @@ const round = (x, d = 6) => Math.round(x * 10 ** d) / 10 ** d;
  * Wendet einen Trade auf das Depot an und gibt ein neues Depot zurück.
  * trade: { side:'buy'|'sell', symbol, depotId (ohne Angabe: erstes Depot), shares, price (Originalwährung), fxRate (-> CHF), feesChf,
  *          date, meta?: {yahoo,name,type,currency} für neue Positionen }
- * Rückgabe: { depot, realizedChf } (realizedChf nur bei Verkauf)
+ * Rückgabe: { depot, realizedChf, realizedBasis, cashAfter } (realized* nur bei Verkauf; cashAfter = freier Betrag danach oder null)
  */
 export function applyTrade(depot, trade) {
   const base = normalizeDepot(depot);
@@ -142,6 +199,7 @@ export function applyTrade(depot, trade) {
   const fees = Number(trade.feesChf) || 0;
   if (!(qty > 0) || !(price >= 0)) throw new Error('Stückzahl und Kurs müssen positiv sein.');
   let realizedChf = null;
+  let realizedBasis = null;
 
   if (trade.side === 'buy') {
     const addChf = qty * price * rate + fees;
@@ -159,6 +217,11 @@ export function applyTrade(depot, trade) {
         costPrice: round(price),
         costChf: round(addChf, 2),
         openedAt: trade.date,
+        // Neu gekauft: Startkurs = Kaufkurs
+        startPrice: round(price),
+        startDate: trade.date,
+        startFx: rate,
+        startChf: round(addChf, 2),
         note: '',
       });
     } else {
@@ -168,6 +231,10 @@ export function applyTrade(depot, trade) {
       // Fehlt der bisherige Einstand, bleibt der Durchschnitt unbekannt.
       p.costPrice = known(p.costPrice) ? round((p.shares * p.costPrice + qty * price) / newShares) : null;
       p.costChf = known(p.costChf) ? round(p.costChf + addChf, 2) : null;
+      if (known(p.startPrice)) {
+        p.startPrice = round((p.shares * p.startPrice + qty * price) / newShares);
+        p.startChf = known(p.startChf) ? round(p.startChf + addChf, 2) : null;
+      }
       p.shares = newShares;
     }
   } else if (trade.side === 'sell') {
@@ -175,17 +242,28 @@ export function applyTrade(depot, trade) {
     const p = positions[idx];
     if (!known(p.shares)) throw new Error(`Bei ${p.symbol} fehlt die Anzahl. Bitte zuerst über «Korrigieren» ergänzen.`);
     if (qty > p.shares + 1e-9) throw new Error(`Es sind nur ${p.shares} Stück ${p.symbol} im Depot «${depotName}».`);
-    if (known(p.costChf)) {
-      const soldCostChf = p.costChf * (qty / p.shares);
-      realizedChf = round(qty * price * rate - fees - soldCostChf, 2);
-      p.costChf = round(p.costChf - soldCostChf, 2);
-    } // ohne bekannten Einstand bleibt der realisierte Gewinn offen (null)
+    // Realisierter Gewinn gegenüber der Basis des Depots (Startkurs oder Einstand); unbekannt bleibt null.
+    const b = basisOf(p, base.depots.find((x) => x.id === depotId).basis);
+    const part = qty / p.shares;
+    if (known(b.chf)) {
+      realizedChf = round(qty * price * rate - fees - b.chf * part, 2);
+      realizedBasis = b.kind;
+    }
+    if (known(p.costChf)) p.costChf = round(p.costChf * (1 - part), 2);
+    if (known(p.startChf)) p.startChf = round(p.startChf * (1 - part), 2);
     p.shares = round(p.shares - qty);
     if (p.shares <= 1e-9) positions.splice(idx, 1);
   } else {
     throw new Error('Unbekannte Trade-Richtung.');
   }
-  return { depot: { ...base, positions }, realizedChf };
+  // Freier Betrag: Kauf (inkl. Gebühren) zieht ab, Verkauf (nach Gebühren) zählt dazu – nur wenn erfasst.
+  const depots = base.depots.map((x) => {
+    if (x.id !== depotId || !known(x.cashChf)) return x;
+    const delta = trade.side === 'buy' ? -(qty * price * rate + fees) : qty * price * rate - fees;
+    return { ...x, cashChf: round(x.cashChf + delta, 2) };
+  });
+  const cashAfter = depots.find((x) => x.id === depotId).cashChf;
+  return { depot: { ...base, depots, positions }, realizedChf, realizedBasis, cashAfter };
 }
 
 /** Anzahl Trades im Kalendermonat des Stichtags (YYYY-MM-DD). */

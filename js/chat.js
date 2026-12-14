@@ -154,11 +154,11 @@ function ruleCatalog() {
 function dataSnapshot(context) {
   const d = store.data;
   const { quotes = {}, fx = {} } = d.prices || {};
-  const v = valuate(d.depot.positions, quotes, fx);
+  const v = valuate(d.depot.positions, quotes, fx, d.depot.depots);
   const sig = d.signals?.items || [];
   const depotNames = new Map(d.depot.depots.map((x) => [x.id, x.name]));
   const inDepot = new Map();
-  for (const dp of d.depot.depots) inDepot.set(dp.id, valuate(d.depot.positions.filter((p) => p.depotId === dp.id), quotes, fx));
+  for (const dp of d.depot.depots) inDepot.set(dp.id, valuate(d.depot.positions.filter((p) => p.depotId === dp.id), quotes, fx, d.depot.depots));
   const weightInDepot = (r) => inDepot.get(r.depotId)?.rows.find((x) => x.symbol === r.symbol)?.weightPct;
   const signalText = (symbol, depotId) => {
     const it = sig.find((i) => i.symbol === symbol && (!depotId || !i.depotId || i.depotId === depotId));
@@ -168,7 +168,7 @@ function dataSnapshot(context) {
   };
   const depots = d.depot.depots.map((dp) => {
     const dv = inDepot.get(dp.id);
-    return { id: dp.id, name: dp.name, bank: dp.bank || null, zweck: dp.purpose || null, notiz: dp.note || null, wertChf: rnd(dv.totalChf, 0), einstandChf: rnd(dv.costTotalChf, 0) };
+    return { id: dp.id, name: dp.name, bank: dp.bank || null, zweck: dp.purpose || null, notiz: dp.note || null, basis: dp.basis === 'cost' ? 'Einstand (wo bekannt)' : 'Startkurs (Neustart)', freierBetragChf: dp.cashChf ?? 'nicht erfasst', wertChf: rnd(dv.totalChf, 0), basisChf: rnd(dv.costTotalChf, 0) };
   });
   const positions = v.rows.map((r) => {
     const q = quotes[r.symbol] || {};
@@ -182,8 +182,12 @@ function dataSnapshot(context) {
       anzahl: r.shares,
       kurs: r.price,
       kursdatum: q.date || null,
-      einstandskurs: r.costPrice,
-      einstandChf: r.costChf,
+      einstandskurs: r.costPrice ?? 'unbekannt',
+      einstandChf: r.costChf ?? null,
+      startkurs: r.startPrice ?? null,
+      stichtag: r.startDate ?? null,
+      basis: r.basisKind === 'cost' ? 'Einstand' : r.basisKind === 'start' ? 'Startkurs' : null,
+      basiskurs: r.basisPrice ?? null,
       wertChf: rnd(r.valueChf, 0),
       gvProzentLokal: rnd(r.pnlPct, 1),
       gvProzentChf: rnd(r.pnlPctChf, 1),
@@ -218,7 +222,7 @@ function dataSnapshot(context) {
   return `${focus}
 <datenstand datum="${todayIso()}" letzter_prueflauf="${d.signals?.runAt || 'noch keiner'}" kurse_vom="${d.prices?.asOf || 'unbekannt'}">
 Beträge in CHF sind mit den Wechselkursen des letzten Prüflaufs umgerechnet. Kurse sind Tagesschlusskurse in Originalwährung.
-Depotwert total CHF ${chf(v.totalChf)}, Einstand total CHF ${chf(v.costTotalChf)}.
+Depotwert total CHF ${chf(v.totalChf)}, Basis total CHF ${chf(v.costTotalChf)} (Startkurs bzw. Einstand je nach Depot).
 
 <depots>
 ${JSON.stringify(depots, null, 1)}
@@ -251,7 +255,7 @@ So arbeitest du:
 - Stütze dich auf den Datenstand unten. Für aktuelle Nachrichten, Geschäftszahlen oder Ereignisse nach dem Datenstand nutze die Websuche und nenne die Quellen. Trenne Fakten, Einschätzungen und Unsicherheit klar. Erfinde keine Zahlen.
 - Du entscheidest nichts und änderst nichts selbst. Die App führt keine Trades aus. Der tägliche Prüflauf rechnet nur mit den gespeicherten Regeln, nicht mit dir.
 - Regeln kannst du nur vorschlagen, mit dem Werkzeug propose_rule. Der Nutzer sieht jeden Vorschlag als Karte und entscheidet selbst, ob er ihn übernimmt, anpasst oder verwirft. Sag nie, eine Regel sei gespeichert, bevor eine Notiz der App das bestätigt. Notizen der App stehen in Nachrichten, die mit [Notiz der App] beginnen.
-- Positionen erfassen oder korrigieren (z.B. Bestandestitel, die noch fehlen, oder fehlende Einstandswerte) kannst du nur vorschlagen, mit dem Werkzeug propose_position. Auch das bestätigt der Nutzer selbst; es wird als Korrektur im Journal festgehalten, nicht als Trade. Fehlen Angaben, hilf beim Ermitteln: Börsenkürzel bei Yahoo Finance (mit Endung wie .SW, .AX, .TO, .L), Währung, historischer Schlusskurs und Wechselkurs zum Kaufdatum per Websuche. Frag nach, was nur der Nutzer wissen kann (Anzahl, Kaufdatum, Bank/Depot). Schreib im Feld assumptions offen, welche Werte geschätzt sind und woher sie stammen. Fehlt etwas, das niemand weiss, darfst du die Position trotzdem ohne diesen Wert vorschlagen: die App markiert sie als «unvollständig» und lässt fehlende Werte aus Summen und Regeln weg. Nur Kürzel, Depot und Währung sind Pflicht.
+- Positionen erfassen oder korrigieren (z.B. Bestandestitel, die noch fehlen, oder fehlende Einstandswerte) kannst du nur vorschlagen, mit dem Werkzeug propose_position. Auch das bestätigt der Nutzer selbst; es wird als Korrektur im Journal festgehalten, nicht als Trade. Fehlen Angaben, hilf beim Ermitteln: Börsenkürzel bei Yahoo Finance (mit Endung wie .SW, .AX, .TO, .L), Währung, historischer Schlusskurs und Wechselkurs zum Kaufdatum per Websuche. Frag nach, was nur der Nutzer wissen kann (Anzahl, Kaufdatum, Bank/Depot). Schreib im Feld assumptions offen, welche Werte geschätzt sind und woher sie stammen. Fehlt etwas, das niemand weiss, darfst du die Position trotzdem ohne diesen Wert vorschlagen: die App markiert sie als «unvollständig» und lässt fehlende Werte aus Summen und Regeln weg. Nur Kürzel, Depot und Währung sind Pflicht. Jede Position hat einen Startkurs (Schlusskurs am Stichtag, «Neustart») und, falls bekannt, einen Einstand. Pro Depot ist eingestellt, welcher davon die Basis für G/V und die Regeln (Stufen, Stop-Loss, Gewinnziel) ist; ohne bekannten Einstand gilt immer der Startkurs. Ein unbekannter Einstand ist kein Fehler, dräng nicht darauf. Pro Depot kann ein freier Investitionsbetrag (CHF) erfasst sein; Käufe ziehen ihn ab, Verkäufe zählen dazu. Berücksichtige ihn bei Kauf- und Nachkauffragen.
 - Pro Aufruf von propose_rule genau eine Regel. Nutze nur die Regeltypen aus dem Katalog. Wenn ein Wunsch damit nicht abbildbar ist, sag das offen und schlag die nächstbeste Regel vor.
 - Wer Geld anlegt, trägt das Risiko selbst. Du darfst klar Stellung nehmen und Schwächen der Strategie oder einzelner Positionen benennen, aber stelle Einschätzungen nicht als sichere Prognosen dar.
 

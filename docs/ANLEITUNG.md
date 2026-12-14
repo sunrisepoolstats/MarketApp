@@ -130,6 +130,21 @@ Am Anfang liegen alle Positionen im **Hauptdepot**. Unter **Depots** kannst du:
 
 Danach zeigt die Übersicht oben eine **Ansicht**-Auswahl: alle Depots, ein einzelnes Depot, eine Bank oder ein Zweck. Unter **Depots** siehst du die Summen nach Depot, nach Bank und nach Zweck. Liegt derselbe Titel in zwei Depots, sind es zwei getrennte Positionen mit eigenem Einstand.
 
+### Startkurs oder Einstand
+
+Jede Position hat einen **Startkurs**: den Schlusskurs an einem Stichtag. Für bestehende Positionen setzt die App ihn beim ersten Öffnen automatisch (letzter Schlusskurs), für neue Titel spätestens mit dem nächsten Prüflauf. Den **Einstand** (echter Kaufpreis) und das Kaufdatum trägst du nur ein, wenn du sie kennst.
+
+Pro Depot wählst du unter **Depots → Bearbeiten → Basis für G/V und Regeln**:
+
+- **Startkurs (Neustart, Standard):** Gewinn/Verlust, Nachkauf-Stufen, Stop-Loss und Gewinnziel zählen ab dem Stichtag. Der Trailing-Stop zählt den Höchstkurs ab dem Stichtag.
+- **Einstand:** es zählt der Einstand, wo er bekannt ist. Fehlt er, nimmt die App automatisch den Startkurs.
+
+### Freier Investitionsbetrag
+
+Unter **Depots → Bearbeiten** trägst du pro Depot den **freien Investitionsbetrag** in CHF ein (leer = nicht erfasst). Erfasste Käufe ziehen ihn ab, Verkäufe zählen ihn dazu. Die Übersicht zeigt ihn als «Frei investierbar», das Gewicht pro Titel rechnet ihn zum Depotwert, und Kauf- und Nachkaufsignale sagen, ob er für die Tranche reicht. Gleiche ihn ab und zu mit dem Bankauszug ab.
+
+Mit **Neustart ab heute** setzt du den Startkurs neu: für eine Position im Fenster **Korrigieren**, für ein ganzes Depot unter **Depots → Bearbeiten**. Einstand und Kaufdatum bleiben dabei gespeichert.
+
 ## Im Alltag
 
 - **Push kommt:** App öffnen, Signal ansehen, entscheiden. Wenn du handelst: zuerst bei der Bank ausführen, dann in der App **Trade erfassen** und die Checkliste ausfüllen. Stückzahl und Einstand werden automatisch nachgeführt.

@@ -20,17 +20,19 @@ export function num(v, digits) {
 
 export function chf(v, digits = 0) {
   if (v == null || Number.isNaN(v)) return '–';
-  return `${(digits === 0 ? nf0 : nf2).format(v)}`;
+  const r = digits === 0 ? Math.round(v) : Math.round(v * 100) / 100;
+  return `${(digits === 0 ? nf0 : nf2).format(r === 0 ? 0 : r)}`;
 }
 
 export function pct(v, signed = true) {
   if (v == null || Number.isNaN(v)) return '–';
+  if (Math.abs(v) < 0.05) v = 0;
   const s = nf1.format(v);
   return `${signed && v > 0 ? '+' : ''}${s} %`;
 }
 
 export function cls(v) {
-  if (v == null || Number.isNaN(v) || v === 0) return '';
+  if (v == null || Number.isNaN(v) || Math.abs(v) < 0.005) return '';
   return v > 0 ? 'pos' : 'neg';
 }
 
