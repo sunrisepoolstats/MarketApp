@@ -35,11 +35,13 @@ Einrichtung Schritt für Schritt: [docs/ANLEITUNG.md](docs/ANLEITUNG.md)
 | Kauf | Kurs kreuzt gleitenden Durchschnitt | 50 oder 200 Tage, nach oben oder unten |
 | Kauf | Rücksetzer vom Hoch | % unter dem 52-Wochen-Hoch |
 | Nachkauf | Kurs unter Einstand (Stufen) | Stufen in %, Tranchengrösse |
+| Nachkauf | Zukauf im Aufwärtstrend | Band in % unter dem 52-Wochen-Hoch, nur über der 200-Tage-Linie, Tranche CHF |
 | Nachkauf | Mindestabstand | Tage seit dem letzten Kauf (sperrt Käufe) |
 | Verkauf | Stop-Loss | % unter Einstand oder feste Marke |
 | Verkauf | Gewinnziel | % über Einstand, Anteil verkaufen |
 | Verkauf | Trailing-Stop | % unter dem Höchstkurs seit Kauf |
-| Depot | Maximales Gewicht | % pro Titel (Verkaufssignal, sperrt Nachkäufe) |
+| Verkauf | Volatilitäts-Stop | Faktor × Monatsschwankung (1 Jahr), Minimum/Maximum, ab Höchstkurs |
+| Depot | Maximales Gewicht | % pro Titel (sperrt Nachkäufe; wahlweise Verkaufssignal) |
 | Depot | Maximale Anzahl Trades | pro Monat (sperrt Käufe, Verkäufe bleiben aktiv) |
 
 Ein Titel steht auf *beobachten*, wenn er höchstens 5 % von einer Auslöseschwelle entfernt ist oder ein Kaufsignal gesperrt ist. Die Regeldefinitionen stehen in [`js/engine/rules.js`](js/engine/rules.js); App und Prüflauf verwenden denselben Code.
