@@ -139,15 +139,24 @@ Pro Depot wählst du unter **Depots → Bearbeiten → Basis für G/V und Regeln
 - **Startkurs (Neustart, Standard):** Gewinn/Verlust, Nachkauf-Stufen, Stop-Loss und Gewinnziel zählen ab dem Stichtag. Der Trailing-Stop zählt den Höchstkurs ab dem Stichtag.
 - **Einstand:** es zählt der Einstand, wo er bekannt ist. Fehlt er, nimmt die App automatisch den Startkurs.
 
-### Freier Investitionsbetrag
+### Barbestand (freier Investitionsbetrag)
 
-Unter **Depots → Bearbeiten** trägst du pro Depot den **freien Investitionsbetrag** in CHF ein (leer = nicht erfasst). Erfasste Käufe ziehen ihn ab, Verkäufe zählen ihn dazu. Die Übersicht zeigt ihn als «Frei investierbar», das Gewicht pro Titel rechnet ihn zum Depotwert, und Kauf- und Nachkaufsignale sagen, ob er für die Tranche reicht. Gleiche ihn ab und zu mit dem Bankauszug ab.
+Unter **Depots → Bearbeiten** trägst du pro Depot den **Barbestand** in CHF ein, also den Betrag, der frei investierbar ist (leer = nicht erfasst). Erfasste Käufe ziehen ihn ab, Verkäufe und Dividenden zählen ihn dazu. Die Übersicht zeigt ihn als «Barbestand», das Gewicht pro Titel rechnet ihn zum Depotwert, und Kauf- und Nachkaufsignale sagen, ob er für die Tranche reicht. Gleiche ihn ab und zu mit dem Bankauszug ab.
+
+### Dividenden
+
+Kommt eine Dividende, tippst du auf **Dividende erfassen** (in der Übersicht, im Journal oder beim Titel). Du gibst Depot, Titel und den **gutgeschriebenen Betrag in CHF** laut Bankbeleg ein, also nach Quellensteuer. Die Quellensteuer kannst du zusätzlich eintragen, damit du sie für die Steuererklärung beisammen hast.
+
+- Der Betrag zählt zum Barbestand des Depots (falls erfasst).
+- Er landet zusätzlich bei **Dividenden zum Reinvestieren**. Der nächste Kauf im selben Depot baut diesen Betrag ab, das Journal zeigt beim Kauf «davon Dividenden reinvestiert». Den Wert kannst du unter **Depots → Bearbeiten** von Hand korrigieren.
+- Die Übersicht zeigt die Dividenden des laufenden Jahres, die Depot-Seite die Summe pro Depot, Bank und Zweck. Kauf- und Nachkaufsignale nennen den Betrag, der noch zum Reinvestieren bereitliegt.
 
 Mit **Neustart ab heute** setzt du den Startkurs neu: für eine Position im Fenster **Korrigieren**, für ein ganzes Depot unter **Depots → Bearbeiten**. Einstand und Kaufdatum bleiben dabei gespeichert.
 
 ## Im Alltag
 
 - **Push kommt:** App öffnen, Signal ansehen, entscheiden. Wenn du handelst: zuerst bei der Bank ausführen, dann in der App **Trade erfassen** und die Checkliste ausfüllen. Stückzahl und Einstand werden automatisch nachgeführt.
+- **Dividende gutgeschrieben:** **Dividende erfassen**, Betrag laut Bankbeleg.
 - **Spontane Idee:** Trade trotzdem erfassen, «Keine Regel» wählen. Er wird als Regelbruch markiert und zählt in der Auswertung.
 - **Abspaltung, Split, Gratisaktien:** Titel anklicken, **Korrigieren**, Grund angeben.
 - **Etwa vierteljährlich:** Depot in der App mit den Auszügen von Swissquote und Migros Bank vergleichen.

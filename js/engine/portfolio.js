@@ -10,14 +10,15 @@ const known = (x) => typeof x === 'number' && Number.isFinite(x);
  * Bringt depot.json in das Format mit mehreren Depots, ohne Daten zu verlieren:
  * { depots: [{ id, name, bank, purpose, note, basis }], positions: [{ ..., depotId }] }
  * basis: 'start' (Standard, «Neustart»: Regeln und G/V ab Startkurs) oder 'cost' (ab Einstand, wo bekannt).
- * cashChf: freier Investitionsbetrag des Depots in CHF, oder null (nicht erfasst).
+ * cashChf: Barbestand bzw. freier Investitionsbetrag des Depots in CHF, oder null (nicht erfasst).
+ * dividendPoolChf: erhaltene Dividenden, die noch nicht wieder investiert sind (Käufe im Depot bauen ihn ab).
  * Ältere Dateien ohne depots-Liste bekommen ein Depot «Hauptdepot», alle
  * Positionen werden ihm zugeordnet. Gibt eine neue Kopie zurück.
  */
 export function normalizeDepot(depot) {
   const d = { ...(depot || {}) };
-  let depots = Array.isArray(d.depots) ? d.depots.map((x) => ({ bank: '', purpose: '', note: '', ...x, basis: x.basis === 'cost' ? 'cost' : 'start', cashChf: known(x.cashChf) ? x.cashChf : null })) : [];
-  if (depots.length === 0) depots = [{ id: DEFAULT_DEPOT_ID, name: 'Hauptdepot', bank: '', purpose: '', note: '', basis: 'start', cashChf: null }];
+  let depots = Array.isArray(d.depots) ? d.depots.map((x) => ({ bank: '', purpose: '', note: '', ...x, basis: x.basis === 'cost' ? 'cost' : 'start', cashChf: known(x.cashChf) ? x.cashChf : null, dividendPoolChf: known(x.dividendPoolChf) ? x.dividendPoolChf : 0 })) : [];
+  if (depots.length === 0) depots = [{ id: DEFAULT_DEPOT_ID, name: 'Hauptdepot', bank: '', purpose: '', note: '', basis: 'start', cashChf: null, dividendPoolChf: 0 }];
   const ids = new Set(depots.map((x) => x.id));
   const fallback = depots[0].id;
   d.depots = depots;
@@ -51,9 +52,10 @@ export function groupTotals(depot, quotes = {}, fx = {}, by = 'depot') {
   for (const dp of depot.depots) {
     const key = by === 'depot' ? dp.id : dp[by] || '';
     const label = by === 'depot' ? dp.name : dp[by] || '(ohne Angabe)';
-    if (!groups.has(key)) groups.set(key, { key, label, depots: [], positions: 0, valueChf: 0, costChf: 0, costedValueChf: 0, cashChf: null });
+    if (!groups.has(key)) groups.set(key, { key, label, depots: [], positions: 0, valueChf: 0, costChf: 0, costedValueChf: 0, cashChf: null, dividendPoolChf: 0 });
     groups.get(key).depots.push(dp.id);
     if (known(dp.cashChf)) groups.get(key).cashChf = (groups.get(key).cashChf ?? 0) + dp.cashChf;
+    groups.get(key).dividendPoolChf += dp.dividendPoolChf || 0;
   }
   const byDepot = new Map(depot.depots.map((dp) => [dp.id, by === 'depot' ? dp.id : dp[by] || '']));
   for (const r of v.rows) {
@@ -256,14 +258,78 @@ export function applyTrade(depot, trade) {
   } else {
     throw new Error('Unbekannte Trade-Richtung.');
   }
-  // Freier Betrag: Kauf (inkl. Gebühren) zieht ab, Verkauf (nach Gebühren) zählt dazu – nur wenn erfasst.
+  // Barbestand: Kauf (inkl. Gebühren) zieht ab, Verkauf (nach Gebühren) zählt dazu – nur wenn erfasst.
+  // Dividenden zum Reinvestieren: ein Kauf im Depot gilt zuerst als Reinvestition und baut sie ab.
+  let reinvestedChf = 0;
   const depots = base.depots.map((x) => {
-    if (x.id !== depotId || !known(x.cashChf)) return x;
-    const delta = trade.side === 'buy' ? -(qty * price * rate + fees) : qty * price * rate - fees;
-    return { ...x, cashChf: round(x.cashChf + delta, 2) };
+    if (x.id !== depotId) return x;
+    const y = { ...x };
+    if (known(x.cashChf)) {
+      const delta = trade.side === 'buy' ? -(qty * price * rate + fees) : qty * price * rate - fees;
+      y.cashChf = round(x.cashChf + delta, 2);
+    }
+    if (trade.side === 'buy' && x.dividendPoolChf > 0) {
+      reinvestedChf = round(Math.min(x.dividendPoolChf, qty * price * rate + fees), 2);
+      y.dividendPoolChf = round(x.dividendPoolChf - reinvestedChf, 2);
+    }
+    return y;
   });
   const cashAfter = depots.find((x) => x.id === depotId).cashChf;
-  return { depot: { ...base, depots, positions }, realizedChf, realizedBasis, cashAfter };
+  return { depot: { ...base, depots, positions }, realizedChf, realizedBasis, cashAfter, reinvestedChf };
+}
+
+/**
+ * Bucht eine Dividendengutschrift in ein Depot.
+ * div: { depotId, netChf (gutgeschrieben, nach Quellensteuer), toCash = true }
+ * Der Betrag zählt zum Barbestand (falls erfasst) und zu den Dividenden zum Reinvestieren.
+ * Rückgabe: { depot, cashAfter, poolAfter }
+ */
+export function applyDividend(depot, div) {
+  const base = normalizeDepot(depot);
+  const depotId = div.depotId || base.depots[0].id;
+  if (!base.depots.some((x) => x.id === depotId)) throw new Error('Unbekanntes Depot.');
+  const net = Number(div.netChf);
+  if (!(net > 0)) throw new Error('Der Dividendenbetrag muss positiv sein.');
+  const depots = base.depots.map((x) => {
+    if (x.id !== depotId) return x;
+    return {
+      ...x,
+      cashChf: known(x.cashChf) && div.toCash !== false ? round(x.cashChf + net, 2) : x.cashChf,
+      dividendPoolChf: round((x.dividendPoolChf || 0) + net, 2),
+    };
+  });
+  const dp = depots.find((x) => x.id === depotId);
+  return { depot: { ...base, depots }, cashAfter: dp.cashChf, poolAfter: dp.dividendPoolChf };
+}
+
+/**
+ * Dividenden laut Journal. depotId = null: alle Depots; symbol optional.
+ * Rückgabe: { yearChf, prevYearChf, last12mChf, totalChf, withholdingYearChf, count, bySymbol: Map }
+ */
+export function dividendStats(journal, { depotId = null, depotIds = null, symbol = null, today } = {}) {
+  const t = today || new Date().toISOString().slice(0, 10);
+  const year = t.slice(0, 4);
+  const prev = String(Number(year) - 1);
+  const from12 = `${prev}${t.slice(4)}`;
+  const r = { yearChf: 0, prevYearChf: 0, last12mChf: 0, totalChf: 0, withholdingYearChf: 0, count: 0, bySymbol: new Map() };
+  for (const e of journal?.entries || []) {
+    if (e.kind !== 'dividend' || !known(e.netChf)) continue;
+    if (depotId && e.depotId !== depotId) continue;
+    if (depotIds && !depotIds.includes(e.depotId)) continue;
+    if (symbol && e.symbol !== symbol) continue;
+    r.count++;
+    r.totalChf += e.netChf;
+    if (e.date?.startsWith(year)) {
+      r.yearChf += e.netChf;
+      if (known(e.withholdingChf)) r.withholdingYearChf += e.withholdingChf;
+    }
+    if (e.date?.startsWith(prev)) r.prevYearChf += e.netChf;
+    if (e.date > from12 && e.date <= t) r.last12mChf += e.netChf;
+    const k = e.symbol || '';
+    r.bySymbol.set(k, (r.bySymbol.get(k) || 0) + e.netChf);
+  }
+  for (const k of ['yearChf', 'prevYearChf', 'last12mChf', 'totalChf', 'withholdingYearChf']) r[k] = round(r[k], 2);
+  return r;
 }
 
 /** Anzahl Trades im Kalendermonat des Stichtags (YYYY-MM-DD). */

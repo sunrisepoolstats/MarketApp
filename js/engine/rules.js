@@ -236,6 +236,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
     for (const r of v.rows) weightInDepot.set(posKey(r), total > 0 && r.valueChf != null ? (r.valueChf / total) * 100 : null);
   }
   const cashOf = new Map(depot.depots.map((x) => [x.id, x.cashChf ?? null]));
+  const poolOf = new Map(depot.depots.map((x) => [x.id, x.dividendPoolChf || 0]));
   const items = [];
   const depotNotes = [];
 
@@ -372,6 +373,8 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           else if (tranche && tranche > cash) s.cash = `freier Betrag CHF ${Math.round(cash)} reicht nicht für die Tranche (CHF ${Math.round(tranche)})`;
           else s.cash = `frei im Depot: CHF ${Math.round(cash)}`;
         }
+      const pool = depotId ? poolOf.get(depotId) : 0;
+      if (pool > 0) for (const s of buyish) s.cash = s.cash ? `${s.cash}, davon Dividenden zum Reinvestieren CHF ${Math.round(pool)}` : `Dividenden zum Reinvestieren: CHF ${Math.round(pool)}`;
     }
     return { signals };
   };
@@ -379,7 +382,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
   const depotName = new Map(depot.depots.map((x) => [x.id, x.name]));
   for (const row of val.rows) {
     const { signals, noPrice } = evalSymbol(row.symbol, 'position', row, quotes[row.symbol], weightInDepot.get(posKey(row)));
-    items.push({ symbol: row.symbol, name: row.name, kind: 'position', depotId: row.depotId, depotName: depotName.get(row.depotId), cashChf: cashOf.get(row.depotId), status: statusOf(signals), signals, noPrice: !!noPrice });
+    items.push({ symbol: row.symbol, name: row.name, kind: 'position', depotId: row.depotId, depotName: depotName.get(row.depotId), cashChf: cashOf.get(row.depotId), dividendPoolChf: poolOf.get(row.depotId) || 0, status: statusOf(signals), signals, noPrice: !!noPrice });
   }
   for (const wl of watchlist?.items || []) {
     if (depot.positions.some((p) => p.symbol === wl.symbol)) continue;
