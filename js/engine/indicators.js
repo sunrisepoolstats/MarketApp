@@ -29,7 +29,22 @@ export function computeIndicators(series) {
     prevSma200: n > 1 ? sma(closes, 200, last - 1) : null,
     high52w: Math.max(...window52w),
     low52w: Math.min(...window52w),
+    vol1y: annualVol(closes.slice(Math.max(0, n - 253))),
   };
+}
+
+/**
+ * Annualisierte Schwankung (Volatilität) aus Tagesschlusskursen:
+ * Standardabweichung der täglichen Log-Renditen × √252. Ergebnis als Anteil
+ * (0.3 = 30 % pro Jahr). Braucht mindestens 60 Kurse, sonst null.
+ */
+export function annualVol(closes) {
+  const r = [];
+  for (let i = 1; i < closes.length; i++) if (closes[i - 1] > 0 && closes[i] > 0) r.push(Math.log(closes[i] / closes[i - 1]));
+  if (r.length < 59) return null;
+  const mean = r.reduce((a, b) => a + b, 0) / r.length;
+  const varc = r.reduce((a, b) => a + (b - mean) ** 2, 0) / (r.length - 1);
+  return Math.sqrt(varc) * Math.sqrt(252);
 }
 
 /** Höchster Schlusskurs ab einem Datum (inklusive), für den Trailing-Stop. */

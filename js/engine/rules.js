@@ -68,6 +68,16 @@ export const RULE_TYPES = {
       { key: 'trancheUnit', label: 'Einheit der Tranche', type: 'select', options: [['chf', 'CHF'], ['shares', 'Stück']], default: 'chf' },
     ],
   },
+  trend_pullback: {
+    group: 'nachkauf',
+    label: 'Zukauf im Aufwärtstrend (Rücksetzer)',
+    help: 'Zukaufen nach einer Delle, solange der Trend intakt ist: Kurs liegt im gewählten Band unter dem 52-Wochen-Hoch und zugleich über der 200-Tage-Linie. Fällt der Kurs unter die 200-Tage-Linie, gibt es kein Signal (kein Verbilligen im Abwärtstrend). Gilt auch für Watchlist-Titel (dann als Kauf).',
+    params: [
+      { key: 'minPct', label: 'Rücksetzer mindestens (% unter 52-Wochen-Hoch)', type: 'number', min: 1, max: 99, step: 'any', required: true, default: 5 },
+      { key: 'maxPct', label: 'Rücksetzer höchstens (% unter 52-Wochen-Hoch)', type: 'number', min: 1, max: 99, step: 'any', required: true, default: 15 },
+      { key: 'tranche', label: 'Tranche in CHF', type: 'number', min: 0, step: 'any', default: 1000 },
+    ],
+  },
   min_gap_days: {
     group: 'nachkauf',
     label: 'Mindestabstand zwischen Käufen',
@@ -99,11 +109,24 @@ export const RULE_TYPES = {
     help: 'Verkaufssignal, wenn der Kurs so viele Prozent unter den höchsten Schlusskurs seit dem Kauf fällt.',
     params: [{ key: 'pct', label: '% unter dem Höchstkurs seit Kauf bzw. Stichtag', type: 'number', min: 1, max: 99, step: 'any', required: true, default: 20 }],
   },
+  vol_stop: {
+    group: 'verkauf',
+    label: 'Volatilitäts-Stop',
+    help: 'Trailing-Stop, dessen Abstand sich nach der Schwankung des Titels richtet: Faktor × Monatsschwankung (aus den Kursen des letzten Jahres), begrenzt durch Minimum und Maximum. Ruhige Titel bekommen einen engen, wilde einen weiten Stop. Gemessen ab dem Höchstkurs seit Kauf bzw. Stichtag.',
+    params: [
+      { key: 'mult', label: 'Faktor × Monatsschwankung', type: 'number', min: 0.5, max: 10, step: 'any', required: true, default: 3 },
+      { key: 'minPct', label: 'Abstand mindestens (%)', type: 'number', min: 1, max: 99, step: 'any', default: 10 },
+      { key: 'maxPct', label: 'Abstand höchstens (%)', type: 'number', min: 1, max: 99, step: 'any', default: 40 },
+    ],
+  },
   max_weight: {
     group: 'depot',
     label: 'Maximales Gewicht pro Titel',
-    help: 'Verkaufssignal bei Übergewichtung; sperrt ausserdem Käufe und Nachkäufe, die das Gewicht über die Grenze heben würden.',
-    params: [{ key: 'pct', label: '% des Depots pro Titel', type: 'number', min: 1, max: 100, step: 'any', required: true, default: 10 }],
+    help: 'Sperrt Käufe und Nachkäufe, sobald ein Titel die Grenze erreicht. Wahlweise meldet die Regel bei Übergewicht zusätzlich ein Verkaufssignal.',
+    params: [
+      { key: 'pct', label: '% des Depots pro Titel', type: 'number', min: 1, max: 100, step: 'any', required: true, default: 10 },
+      { key: 'onExceed', label: 'Bei Übergewicht', type: 'select', options: [['sell', 'Verkaufssignal (zurück auf die Grenze)'], ['block', 'nur Zukäufe sperren']], default: 'sell' },
+    ],
   },
   max_trades_month: {
     group: 'depot',
@@ -145,6 +168,9 @@ export function validateRule(rule) {
       }
     }
   }
+  const lo = Number(rule.params?.minPct);
+  const hi = Number(rule.params?.maxPct);
+  if ((rule.type === 'trend_pullback' || rule.type === 'vol_stop') && lo > 0 && hi > 0 && lo > hi) errors.push('Minimum darf nicht grösser als Maximum sein.');
   return errors;
 }
 
@@ -174,6 +200,12 @@ export function describeRule(rule, depots = null) {
     case 'below_cost_steps':
       text = `Nachkauf bei ${p.steps === '?' ? '?' : parseSteps(p.steps).map((s) => `−${s} %`).join(', ')} unter Basis` + (p.tranche ? `, Tranche ${p.tranche} ${p.trancheUnit === 'shares' ? 'Stück' : 'CHF'}` : '');
       break;
+    case 'trend_pullback':
+      text = `Zukauf bei Rücksetzer ${p.minPct} bis ${p.maxPct} % unter 52-Wochen-Hoch, nur über 200-Tage-Linie` + (p.tranche ? `, Tranche ${p.tranche} CHF` : '');
+      break;
+    case 'vol_stop':
+      text = `Volatilitäts-Stop ${p.mult} × Monatsschwankung` + (p.minPct || p.maxPct ? ` (${p.minPct ?? '–'} bis ${p.maxPct ?? '–'} %)` : '') + ' unter Höchstkurs seit Kauf/Stichtag';
+      break;
     case 'min_gap_days':
       text = `Mindestens ${p.days} Tage zwischen zwei Käufen`;
       break;
@@ -187,7 +219,7 @@ export function describeRule(rule, depots = null) {
       text = `Trailing-Stop ${p.pct} % unter Höchstkurs seit Kauf/Stichtag`;
       break;
     case 'max_weight':
-      text = `Höchstens ${p.pct} % des Depots pro Titel`;
+      text = `Höchstens ${p.pct} % des Depots pro Titel` + (p.onExceed === 'block' ? ', darüber nur Zukäufe sperren' : '');
       break;
     case 'max_trades_month':
       text = `Höchstens ${p.count} Trades pro Monat`;
@@ -334,9 +366,32 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           else if (close <= level * (1 + NEAR)) add(rule, 'verkauf', 'near', `Nahe Trailing-Stop (Marke ${round4(level)})`);
           break;
         }
+        case 'trend_pullback': {
+          if (!q.high52w || q.sma200 == null) break;
+          const dd = 1 - close / q.high52w;
+          const lo = Number(p.minPct) / 100;
+          const hi = Number(p.maxPct) / 100;
+          if (close <= q.sma200) break; // Trend gebrochen: kein Zukauf
+          const action = kind === 'position' ? 'nachkauf' : 'kauf';
+          const tr = p.tranche ? `, Tranche ${p.tranche} CHF` : '';
+          if (dd >= lo && dd <= hi) add(rule, action, 'triggered', `Rücksetzer ${pct(dd)} unter 52-Wochen-Hoch, Trend intakt (über 200-Tage-Linie)${tr}`);
+          else if (dd < lo && dd >= Math.max(lo - 0.02, lo / 2)) add(rule, action, 'near', `${pct(dd)} unter 52-Wochen-Hoch (Zukauf ab ${p.minPct} %)`);
+          break;
+        }
+        case 'vol_stop': {
+          if (kind !== 'position') break;
+          const dist = volStopDistance(q.vol1y, p);
+          if (dist == null) break;
+          const high = Math.max((state?.highSinceBuy?.[where] ?? state?.highSinceBuy?.[symbol])?.high ?? 0, close);
+          const level = high * (1 - dist);
+          if (close <= level) add(rule, 'verkauf', 'triggered', `Volatilitäts-Stop: ${pct(1 - close / high)} unter Höchstkurs ${round4(high)} (Abstand ${pct(dist)})`);
+          else if (close <= level * (1 + NEAR)) add(rule, 'verkauf', 'near', `Nahe Volatilitäts-Stop (Marke ${round4(level)}, Abstand ${pct(dist)})`);
+          break;
+        }
         case 'max_weight': {
           if (kind !== 'position' || w == null) break;
           const max = Number(p.pct);
+          if (p.onExceed === 'block') break; // sperrt nur (siehe unten), kein Verkaufssignal
           if (w > max) add(rule, 'verkauf', 'triggered', `Übergewichtet: ${w.toFixed(1)} % des Depots (max. ${max} %)`);
           else if (w > max * 0.9) add(rule, 'verkauf', 'near', `Gewicht ${w.toFixed(1)} %, nahe Maximum ${max} %`);
           break;
@@ -367,7 +422,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
       if (cash != null)
         for (const s of buyish) {
           const r = ruleList.find((x) => x.id === s.ruleId);
-          const tranche = r?.type === 'below_cost_steps' && r.params.tranche ? (r.params.trancheUnit === 'shares' ? Number(r.params.tranche) * close * (row?.fx || 0) : Number(r.params.tranche)) : null;
+          const tranche = trancheChf(r, close, row?.fx);
           if (cash <= 0) s.cash = 'kein freier Betrag im Depot';
           else if (tranche && tranche > cash) s.cash = `freier Betrag CHF ${Math.round(cash)} reicht nicht für die Tranche (CHF ${Math.round(tranche)})`;
           else s.cash = `frei im Depot: CHF ${Math.round(cash)}`;
@@ -395,6 +450,24 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
     items.push({ symbol: wl.symbol, name: wl.name, kind: 'watch', status: statusOf(signals), signals, noPrice: !!noPrice });
   }
   return { items, depotNotes, valuation: { totalChf: val.totalChf, costTotalChf: val.costTotalChf, missing: val.missing } };
+}
+
+/** Tranchengrösse einer Kaufregel in CHF (null = keine Tranche festgelegt). */
+export function trancheChf(rule, close, fx) {
+  const t = Number(rule?.params?.tranche);
+  if (!(t > 0)) return null;
+  if (rule.type === 'below_cost_steps' && rule.params.trancheUnit === 'shares') return t * close * (fx || 0);
+  if (rule.type === 'below_cost_steps' || rule.type === 'trend_pullback') return t;
+  return null;
+}
+
+/** Stop-Abstand (Anteil) aus Jahresschwankung: Faktor × Monatsschwankung, begrenzt. */
+export function volStopDistance(vol1y, p) {
+  if (!(vol1y > 0)) return null;
+  let d = (Number(p.mult) * vol1y) / Math.sqrt(12);
+  if (Number(p.minPct) > 0) d = Math.max(d, Number(p.minPct) / 100);
+  if (Number(p.maxPct) > 0) d = Math.min(d, Number(p.maxPct) / 100);
+  return d;
 }
 
 function round4(x) {
