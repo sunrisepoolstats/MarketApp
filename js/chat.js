@@ -46,6 +46,31 @@ export const MODES = {
   },
 };
 
+/** Urteile beim Thesen-Check. */
+export const THESIS_VERDICTS = { on_track: 'auf Kurs (halten)', delayed: 'verzögert (halten, kein Zukauf)', failed: 'gescheitert (verkaufen)' };
+
+/** Vorbereiteter Auftrag für einen Thesen-Check (wird ins Eingabefeld gelegt, nicht automatisch gesendet). */
+export function thesisCheckPrompt(pos) {
+  return `Mach bitte den Thesen-Check für ${pos.symbol}${pos.name ? ` (${pos.name})` : ''}. Such im Web nach den neuesten Quartals- und Jahresberichten und Meldungen der Firma und prüf diese sechs Punkte, je mit Quelle und Datum:
+1. Geld: Reicht die Liquidität für mehr als 12 Monate?
+2. Verwässerung: Ist die Aktienanzahl im letzten Jahr um mehr als 20 % gestiegen?
+3. Fortschritt: Welche Meilensteine wurden erreicht oder verpasst (Studien, Bewilligungen, Finanzierung, Abnahmeverträge, Produktion)?
+4. Markt: Wie hat sich der Preis des wichtigsten Rohstoffs bzw. der Markt entwickelt?
+5. Insider: Hat das Management Aktien gekauft oder verkauft?
+6. Analysten: Haben sich Empfehlungen und Kursziele in den letzten 3 bis 6 Monaten klar verschoben?
+Meine These: ${pos.thesis ? pos.thesis : '(noch keine erfasst, bitte hilf mir, eine in einem Satz mit 3 bis 4 messbaren Meilensteinen zu formulieren)'}
+Schlag zum Schluss ein Urteil vor: auf Kurs, verzögert oder gescheitert. Ich entscheide selbst.`;
+}
+
+/** Startet ein Analyse-Gespräch zu einer Position, mit vorbereitetem Text im Eingabefeld. */
+export function startPositionChat(pos, draft = '') {
+  const n = newConversation('analyse', { kind: 'position', symbol: pos.symbol, depotId: pos.depotId });
+  n.title = `Thesen-Check ${pos.symbol}`;
+  n.draft = draft;
+  conversations.set(n.id, n);
+  location.hash = `#/chat/${n.id}`;
+}
+
 // ---------- Einstellungen ----------
 
 export function loadClaudeSettings() {
@@ -139,7 +164,7 @@ function ruleCatalog() {
     .map(([key, t]) => {
       const params = t.params
         .map((p) => {
-          let spec = p.type === 'select' ? `eins von ${p.options.map(([k, l]) => `"${k}" (${l})`).join(', ')}` : p.type === 'steps' ? 'Liste positiver Zahlen, z.B. [10, 20]' : 'Zahl';
+          let spec = p.type === 'select' ? `eins von ${p.options.map(([k, l]) => `"${k}" (${l})`).join(', ')}` : p.type === 'steps' ? 'Liste positiver Zahlen, z.B. [10, 20]' : p.type === 'text' ? 'Text' : 'Zahl';
           if (p.min != null) spec += `, min ${p.min}`;
           if (p.max != null) spec += `, max ${p.max}`;
           if (p.default != null) spec += `, Standard ${JSON.stringify(p.default)}`;
@@ -200,6 +225,8 @@ function dataSnapshot(context) {
       gekauftAb: r.openedAt || null,
       ...(r.incomplete?.length ? { fehlt: r.incomplete } : {}),
       notiz: r.note || null,
+      these: r.thesis || null,
+      letzterThesenCheck: r.thesisCheckedAt || null,
       status: signalText(r.symbol, r.depotId),
     };
   });
@@ -213,6 +240,8 @@ function dataSnapshot(context) {
         ? `${e.date} Trade ${e.side === 'buy' ? 'Kauf' : 'Verkauf'} ${e.shares} ${e.symbol}${e.depotId ? ` (${depotNames.get(e.depotId) || e.depotId})` : ''} zu ${e.price} ${e.currency}; ${e.ruleBreak ? 'REGELBRUCH (ohne Regel)' : `Regel: ${e.ruleText}`}; Stimmung: ${e.checklist?.mood}; Grund: ${e.checklist?.reason}`
         : e.kind === 'rule_change'
           ? `${e.date} Regel ${e.action}: ${e.summary}`
+          : e.kind === 'thesis_check'
+          ? `${e.date} Thesen-Check ${e.symbol}${e.depotId ? ` (${depotNames.get(e.depotId) || e.depotId})` : ''}: ${THESIS_VERDICTS[e.verdict] || e.verdict}${e.note ? ` – ${e.note}` : ''}`
           : `${e.date} ${e.kind}: ${e.reason || e.summary || e.text || ''}`,
     );
 
@@ -346,6 +375,7 @@ export function ruleFromProposal(input, depotList = []) {
     let v = raw[p.key] ?? p.default ?? null;
     if (p.type === 'number') v = v == null || v === '' ? null : Number(v);
     else if (p.type === 'steps') v = parseSteps(v);
+    else if (p.type === 'text') v = v == null ? '' : String(v);
     else if (p.type === 'select') {
       v = v == null ? null : String(v);
       if (v != null && !p.options.some(([k]) => k === v)) errors.push(`${p.label}: «${v}» ist keine erlaubte Auswahl (${p.options.map(([k]) => k).join(', ')}).`);
@@ -911,7 +941,7 @@ function drawConversation(pane, c, ctx, redrawList) {
       <div class="msg assistant live" hidden><p class="status muted"></p><div class="md livetext"></div></div>
     </div>
     <form class="composer">
-      <textarea name="text" rows="3" placeholder="${c.mode === 'regeln' ? 'Beschreibe, wie du handeln willst …' : 'Deine Frage …'}" ${isBusy ? 'disabled' : ''}></textarea>
+      <textarea name="text" rows="${c.draft && !c.messages.length ? 10 : 3}" placeholder="${c.mode === 'regeln' ? 'Beschreibe, wie du handeln willst …' : 'Deine Frage …'}" ${isBusy ? 'disabled' : ''}>${!c.messages.length && c.draft ? esc(c.draft) : ''}</textarea>
       <button class="btn primary" ${isBusy ? 'disabled' : ''}>${isBusy ? 'Wartet …' : 'Senden'}</button>
     </form>
     <p class="muted small">Enter sendet, Shift+Enter macht eine neue Zeile. Antworten können Fehler enthalten; prüfe wichtige Angaben in den Quellen.</p>`;

@@ -24,6 +24,7 @@ export const GROUPS = {
   nachkauf: 'Nachkauf',
   verkauf: 'Verkauf',
   depot: 'Depot',
+  pruefen: 'Überprüfen',
 };
 
 export const STATUS_LABELS = {
@@ -128,6 +129,30 @@ export const RULE_TYPES = {
       { key: 'onExceed', label: 'Bei Übergewicht', type: 'select', options: [['sell', 'Verkaufssignal (zurück auf die Grenze)'], ['block', 'nur Zukäufe sperren']], default: 'sell' },
     ],
   },
+  sector_budget: {
+    group: 'depot',
+    label: 'Sektor-Budget',
+    help: 'Fasst die ausgewählten Titel zu einem Sektor zusammen. Erreicht ihr gemeinsames Gewicht im Depot das Budget, sind Käufe und Nachkäufe in diesem Sektor gesperrt. Es wird nichts verkauft. Pro Sektor eine Regel.',
+    needsSymbols: true,
+    constraint: true,
+    params: [
+      { key: 'name', label: 'Name des Sektors', type: 'text', required: true, default: '' },
+      { key: 'pct', label: 'Budget: höchstens % des Depots', type: 'number', min: 1, max: 100, step: 'any', required: true, default: 25 },
+    ],
+  },
+  cash_reserve: {
+    group: 'depot',
+    label: 'Reserve an freiem Geld',
+    help: 'Sperrt Käufe und Nachkäufe, wenn danach weniger freies Geld im Depot bliebe als dieser Anteil des Depotwerts. Wirkt nur, wenn der Barbestand des Depots erfasst ist.',
+    constraint: true,
+    params: [{ key: 'pct', label: 'Mindestens % des Depots frei', type: 'number', min: 0, max: 100, step: 'any', required: true, default: 5 }],
+  },
+  thesis_review: {
+    group: 'pruefen',
+    label: 'Thesen-Check fällig',
+    help: 'Erinnert in festen Abständen daran, die Anlagethese eines Titels zu überprüfen (Geld, Verwässerung, Fortschritt, Markt, Insider, Analysten). Gezählt wird ab dem letzten Thesen-Check, sonst ab dem Stichtag. Meldet auch, wenn noch keine These erfasst ist.',
+    params: [{ key: 'months', label: 'Alle wie viele Monate', type: 'number', min: 1, max: 60, step: 1, required: true, default: 12 }],
+  },
   max_trades_month: {
     group: 'depot',
     label: 'Maximale Anzahl Trades',
@@ -160,6 +185,8 @@ export function validateRule(rule) {
     const v = rule.params?.[p.key];
     if (p.type === 'steps') {
       if (p.required && parseSteps(v).length === 0) errors.push(`${p.label}: mindestens eine Stufe angeben.`);
+    } else if (p.type === 'text') {
+      if (p.required && !String(v ?? '').trim()) errors.push(`${p.label}: fehlt.`);
     } else if (p.type === 'number') {
       if (p.required && (v === '' || v == null || Number.isNaN(Number(v)))) errors.push(`${p.label}: Zahl fehlt.`);
       else if (v !== '' && v != null) {
@@ -205,6 +232,15 @@ export function describeRule(rule, depots = null) {
       break;
     case 'vol_stop':
       text = `Volatilitäts-Stop ${p.mult} × Monatsschwankung` + (p.minPct || p.maxPct ? ` (${p.minPct ?? '–'} bis ${p.maxPct ?? '–'} %)` : '') + ' unter Höchstkurs seit Kauf/Stichtag';
+      break;
+    case 'sector_budget':
+      text = `Sektor «${p.name}» höchstens ${p.pct} % des Depots`;
+      break;
+    case 'cash_reserve':
+      text = `Mindestens ${p.pct} % des Depots als freies Geld behalten`;
+      break;
+    case 'thesis_review':
+      text = `Thesen-Check alle ${p.months} Monate`;
       break;
     case 'min_gap_days':
       text = `Mindestens ${p.days} Tage zwischen zwei Käufen`;
@@ -261,16 +297,30 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
   const val = valuate(depot.positions, quotes, prices?.fx || {}, depot.depots);
   // Gewicht pro Titel innerhalb seines eigenen Depots (Depots können verschiedene Strategien haben)
   const weightInDepot = new Map();
+  const totalOf = new Map();
   // Freier Betrag zählt zum Depotwert: Gewicht = Position / (Wertschriften + freier Betrag)
   for (const dp of depot.depots) {
     const v = valuate(depot.positions.filter((p) => p.depotId === dp.id), quotes, prices?.fx || {}, depot.depots);
     const total = v.totalChf + Math.max(dp.cashChf ?? 0, 0);
+    totalOf.set(dp.id, total);
     for (const r of v.rows) weightInDepot.set(posKey(r), total > 0 && r.valueChf != null ? (r.valueChf / total) * 100 : null);
   }
   const cashOf = new Map(depot.depots.map((x) => [x.id, x.cashChf ?? null]));
   const poolOf = new Map(depot.depots.map((x) => [x.id, x.dividendPoolChf || 0]));
   const items = [];
   const depotNotes = [];
+
+  // Sektor-Budgets: gemeinsames Gewicht der Titel einer Regel, pro Depot
+  const sectorWeight = (rule, depotId) =>
+    depot.positions.filter((p) => p.depotId === depotId && (rule.scope?.symbols || []).includes(p.symbol)).reduce((sum, p) => sum + (weightInDepot.get(posKey(p)) || 0), 0);
+  for (const rule of ruleList.filter((r) => r.type === 'sector_budget')) {
+    for (const dp of depot.depots) {
+      if (Array.isArray(rule.scope?.depotIds) && rule.scope.depotIds.length && !rule.scope.depotIds.includes(dp.id)) continue;
+      if (!depot.positions.some((p) => p.depotId === dp.id && (rule.scope?.symbols || []).includes(p.symbol))) continue;
+      const sw = sectorWeight(rule, dp.id);
+      if (sw >= Number(rule.params.pct)) depotNotes.push(`${dp.name}: Sektor «${rule.params.name}» bei ${sw.toFixed(1)} % (Budget ${rule.params.pct} %). Käufe in diesem Sektor sind gesperrt.`);
+    }
+  }
 
   const monthTrades = tradesInMonth(journal || { entries: [] }, today);
   const tradeLimit = ruleList.find((r) => r.enabled && r.type === 'max_trades_month');
@@ -389,6 +439,19 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           else if (close <= level * (1 + NEAR)) add(rule, 'verkauf', 'near', `Nahe Volatilitäts-Stop (Marke ${round4(level)}, Abstand ${pct(dist)})`);
           break;
         }
+        case 'thesis_review': {
+          if (kind !== 'position') break;
+          const last = row.thesisCheckedAt || row.startDate || null;
+          if (!String(row.thesis || '').trim()) {
+            add(rule, 'pruefen', 'near', 'Noch keine These erfasst (über «These» beim Titel)');
+            break;
+          }
+          if (!last) break;
+          const due = addMonths(last, Number(p.months));
+          if (today >= due) add(rule, 'pruefen', 'triggered', `Thesen-Check fällig (seit ${due}${row.thesisCheckedAt ? `, letzter Check ${row.thesisCheckedAt}` : ''})`, due);
+          else if (Date.parse(due) - Date.parse(today) <= 30 * 86400000) add(rule, 'pruefen', 'near', `Thesen-Check am ${due} fällig`);
+          break;
+        }
         case 'max_weight': {
           if (kind !== 'position' || w == null) break;
           const max = Number(p.pct);
@@ -416,6 +479,10 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
       }
       const mw = ruleList.find((r) => r.type === 'max_weight' && appliesTo(r, symbol, depotId));
       if (mw && w != null && w >= Number(mw.params.pct)) blocks.push(`Gewicht bereits ${w.toFixed(1)} % (max. ${mw.params.pct} %)`);
+      for (const sr of ruleList.filter((r) => r.type === 'sector_budget' && appliesTo(r, symbol, depotId))) {
+        const sw = sectorWeight(sr, depotId);
+        if (sw >= Number(sr.params.pct)) blocks.push(`Sektor «${sr.params.name}» bereits ${sw.toFixed(1)} % (Budget ${sr.params.pct} %)`);
+      }
       if (tradeLimitReached) blocks.push('Monatslimit an Trades erreicht');
       if (blocks.length) for (const s of buyish) s.blockedBy = blocks.join('; ');
       // Reicht der freie Betrag des Depots?
@@ -428,6 +495,19 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           else if (tranche && tranche > cash) s.cash = `freier Betrag CHF ${Math.round(cash)} reicht nicht für die Tranche (CHF ${Math.round(tranche)})`;
           else s.cash = `frei im Depot: CHF ${Math.round(cash)}`;
         }
+      // Reserve an freiem Geld
+      const rr = cash != null ? ruleList.find((r) => r.type === 'cash_reserve' && appliesTo(r, symbol, depotId)) : null;
+      if (rr) {
+        const reserve = (Number(rr.params.pct) / 100) * (totalOf.get(depotId) || 0);
+        const avail = cash - reserve;
+        for (const s of buyish) {
+          const tranche = trancheChf(ruleList.find((x) => x.id === s.ruleId), close, row?.fx);
+          let why = null;
+          if (avail <= 0) why = `Reserve von ${rr.params.pct} % (CHF ${Math.round(reserve)}) erreicht`;
+          else if (tranche && tranche > avail) why = `Tranche würde die Reserve von ${rr.params.pct} % unterschreiten (verfügbar CHF ${Math.round(avail)})`;
+          if (why) s.blockedBy = s.blockedBy ? `${s.blockedBy}; ${why}` : why;
+        }
+      }
       const pool = depotId ? poolOf.get(depotId) : 0;
       if (pool > 0) for (const s of buyish) s.cash = s.cash ? `${s.cash}, davon Dividenden zum Reinvestieren CHF ${Math.round(pool)}` : `Dividenden zum Reinvestieren: CHF ${Math.round(pool)}`;
     }
@@ -453,6 +533,15 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
     items.push({ symbol: wl.symbol, name: wl.name, kind: 'watch', status: statusOf(signals), signals, noPrice: !!noPrice });
   }
   return { items, depotNotes, valuation: { totalChf: val.totalChf, costTotalChf: val.costTotalChf, missing: val.missing } };
+}
+
+/** Datum (YYYY-MM-DD) plus Monate, am Monatsende gekappt. */
+export function addMonths(iso, months) {
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1 + months, 1));
+  const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+  t.setUTCDate(Math.min(d, last));
+  return t.toISOString().slice(0, 10);
 }
 
 /** Tranchengrösse einer Kaufregel in CHF (null = keine Tranche festgelegt). */
@@ -483,4 +572,4 @@ export function statusOf(signals) {
   return 'none';
 }
 
-export const ACTION_LABELS = { kauf: 'Kauf', nachkauf: 'Nachkauf', verkauf: 'Verkauf' };
+export const ACTION_LABELS = { kauf: 'Kauf', nachkauf: 'Nachkauf', verkauf: 'Verkauf', pruefen: 'Prüfen' };
