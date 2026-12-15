@@ -3,7 +3,7 @@ import { loadSettings, saveSettings, clearSettings, Repo } from './github.js';
 import { esc, num, chf, pct, cls, date, dateTime, toast, modal, formData, busy } from './ui.js';
 import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filterPositions, groupTotals, fillStartPrices, withStart, basisMap, applyDividend, dividendStats } from './engine/portfolio.js';
 import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps, appliesTo } from './engine/rules.js';
-import { viewChat, viewChatSettings, loadClaudeSettings, saveClaudeSettings } from './chat.js';
+import { viewChat, viewChatSettings, loadClaudeSettings, saveClaudeSettings, startPositionChat, thesisCheckPrompt, THESIS_VERDICTS } from './chat.js';
 import { showTransfer, scanTransfer } from './transfer.js';
 
 const main = document.getElementById('main');
@@ -345,8 +345,23 @@ function openPosition(key) {
       <dt>Gekauft ab</dt><dd>${r.openedAt ? date(r.openedAt) : '–'}</dd>
       ${posDiv.count ? `<dt>Dividenden</dt><dd>CHF ${chf(posDiv.yearChf, 2)} in ${todayIso().slice(0, 4)} · total CHF ${chf(posDiv.totalChf, 2)} <small class="muted">(${posDiv.count} Gutschriften)</small></dd>` : ''}
       ${r.note ? `<dt>Notiz</dt><dd>${esc(r.note)}</dd>` : ''}
+      ${r.thesis ? `<dt>These</dt><dd>${esc(r.thesis)}${r.thesisCheckedAt ? `<br><small class="muted">letzter Thesen-Check ${date(r.thesisCheckedAt)}</small>` : ''}</dd>` : ''}
     </dl>
-    <p><button class="btn primary" data-act="trade">Trade erfassen</button> <button class="btn" data-act="div">Dividende erfassen</button> <button class="btn" data-act="fix">Korrigieren</button></p>`);
+    <p><button class="btn primary" data-act="trade">Trade erfassen</button> <button class="btn" data-act="div">Dividende erfassen</button> <button class="btn" data-act="fix">Korrigieren</button></p>
+    <p><button class="btn" data-act="thesis">These</button> <button class="btn" data-act="tcheck">Thesen-Check mit Claude</button> <button class="btn" data-act="tdone">Thesen-Check abschliessen</button></p>`);
+  dlg.querySelector('[data-act=thesis]').onclick = () => {
+    dlg.close();
+    openThesis(key);
+  };
+  dlg.querySelector('[data-act=tcheck]').onclick = () => {
+    dlg.close();
+    if (!loadClaudeSettings().apiKey) return toast('Für den Thesen-Check braucht es den Chat mit Claude (Einstellungen).', 'err');
+    startPositionChat(r, thesisCheckPrompt(r));
+  };
+  dlg.querySelector('[data-act=tdone]').onclick = () => {
+    dlg.close();
+    openThesisDone(key);
+  };
   dlg.querySelector('[data-act=trade]').onclick = () => {
     dlg.close();
     openTradeForm(symbol, r.depotId);
@@ -358,6 +373,75 @@ function openPosition(key) {
   dlg.querySelector('[data-act=fix]').onclick = () => {
     dlg.close();
     openCorrection(key);
+  };
+}
+
+// Anlagethese pro Position (für den jährlichen Thesen-Check)
+function openThesis(key) {
+  const p = findPos(key);
+  if (!p) return;
+  const dlg = modal(`
+    <h2>These ${esc(p.symbol)}</h2>
+    <form>
+      <p class="muted small">Warum hältst du den Titel? Ein Satz These, dann 3 bis 4 messbare Meilensteine (z.B. «Finanzierung gesichert bis Ende 2027», «Produktionsstart 2028»). Der Thesen-Check prüft später genau diese Punkte.</p>
+      <label>These und Meilensteine<textarea name="thesis" rows="7">${esc(p.thesis || '')}</textarea></label>
+      <p class="row-between"><span></span><button class="btn primary">Speichern</button></p>
+    </form>`);
+  const form = dlg.querySelector('form');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const thesis = form.elements.thesis.value.trim();
+    busy(form.querySelector('.primary'), () =>
+      store
+        .mutate((data) => {
+          const pos = data.depot.positions.find((x) => posKey(x) === key);
+          if (!pos) throw new Error('Die Position wurde inzwischen geändert. Bitte neu laden.');
+          pos.thesis = thesis || null;
+          data.depot.updatedAt = new Date().toISOString();
+        }, `These ${p.symbol}`)
+        .then(() => {
+          dlg.close();
+          toast('These gespeichert');
+          render();
+        }),
+    );
+  };
+}
+
+// Abschluss eines Thesen-Checks: Urteil ins Journal, Datum an der Position
+function openThesisDone(key) {
+  const p = findPos(key);
+  if (!p) return;
+  const dlg = modal(`
+    <h2>Thesen-Check ${esc(p.symbol)} abschliessen</h2>
+    <form>
+      <label>Datum<input type="date" name="date" value="${todayIso()}" required></label>
+      <label>Urteil<select name="verdict">${Object.entries(THESIS_VERDICTS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+      <label>Kurze Begründung<textarea name="note" rows="3"></textarea></label>
+      <p class="muted small">Zweimal hintereinander «verzögert» zählt wie «gescheitert».</p>
+      <p class="row-between"><span></span><button class="btn primary">Speichern</button></p>
+    </form>`);
+  const form = dlg.querySelector('form');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const f = formData(form);
+    const prev = [...store.data.journal.entries].reverse().find((x) => x.kind === 'thesis_check' && x.symbol === p.symbol && x.depotId === p.depotId);
+    const twice = f.verdict === 'delayed' && prev?.verdict === 'delayed';
+    busy(form.querySelector('.primary'), () =>
+      store
+        .mutate((data) => {
+          const pos = data.depot.positions.find((x) => posKey(x) === key);
+          if (!pos) throw new Error('Die Position wurde inzwischen geändert. Bitte neu laden.');
+          pos.thesisCheckedAt = f.date;
+          data.depot.updatedAt = new Date().toISOString();
+          data.journal.entries.push({ id: newId('j'), kind: 'thesis_check', date: f.date, at: new Date().toISOString(), symbol: p.symbol, depotId: p.depotId, verdict: f.verdict, note: f.note || '', secondDelay: twice });
+        }, `Thesen-Check ${p.symbol}`)
+        .then(() => {
+          dlg.close();
+          toast(twice ? 'Gespeichert. Zum zweiten Mal «verzögert»: nach deiner Regel heisst das verkaufen.' : 'Thesen-Check gespeichert');
+          render();
+        }),
+    );
   };
 }
 
@@ -1035,6 +1119,7 @@ function logRuleChange(data, action, before, after) {
 function paramInput(p, value) {
   const v = value ?? p.default ?? '';
   if (p.type === 'select') return `<label>${esc(p.label)}<select name="p_${p.key}">${p.options.map(([k, l]) => `<option value="${esc(k)}" ${String(v) === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
+  if (p.type === 'text') return `<label>${esc(p.label)}<input name="p_${p.key}" value="${esc(v)}"></label>`;
   if (p.type === 'steps') return `<label>${esc(p.label)}<input name="p_${p.key}" value="${esc(Array.isArray(v) ? v.join(', ') : v)}"></label>`;
   return `<label>${esc(p.label)}<input name="p_${p.key}" type="number" step="${p.step || 'any'}" ${p.min != null ? `min="${p.min}"` : ''} ${p.max != null ? `max="${p.max}"` : ''} value="${esc(v)}"></label>`;
 }
@@ -1102,7 +1187,7 @@ function openRule(id, { preset = null, source = null, onSaved = null } = {}) {
     const params = {};
     for (const p of def.params) {
       const raw = f[`p_${p.key}`];
-      params[p.key] = p.type === 'number' ? (raw === '' ? null : Number(raw)) : p.type === 'steps' ? parseSteps(raw) : raw;
+      params[p.key] = p.type === 'number' ? (raw === '' ? null : Number(raw)) : p.type === 'steps' ? parseSteps(raw) : p.type === 'text' ? String(raw ?? '').trim() : raw;
     }
     const now = new Date().toISOString();
     const scope = f.scopeAll === 'all' ? { all: true } : { symbols: f.symbols || [] };
@@ -1161,11 +1246,11 @@ function viewJournal() {
   const entries = [...d.journal.entries].sort((a, b) => (b.at || b.date).localeCompare(a.at || a.date));
   const filter = sessionStorage.getItem('journalFilter') || 'all';
   const shown = entries.filter((e) => filter === 'all' || e.kind === filter);
-  const label = { trade: 'Trade', dividend: 'Dividende', rule_change: 'Regel', correction: 'Korrektur', depot_change: 'Depot', note: 'Notiz' };
+  const label = { trade: 'Trade', dividend: 'Dividende', rule_change: 'Regel', correction: 'Korrektur', depot_change: 'Depot', note: 'Notiz', thesis_check: 'Thesen-Check' };
   main.innerHTML = `
     <section class="card">
       <div class="row-between"><h2>Journal</h2><div><button class="btn small" id="div">Dividende erfassen</button> <button class="btn primary small" id="trade">Trade erfassen</button></div></div>
-      <div class="filters">${[['all', 'Alle'], ['trade', 'Trades'], ['dividend', 'Dividenden'], ['rule_change', 'Regeländerungen'], ['correction', 'Korrekturen']].map(([k, l]) => `<button class="btn small ${filter === k ? 'primary' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+      <div class="filters">${[['all', 'Alle'], ['trade', 'Trades'], ['dividend', 'Dividenden'], ['rule_change', 'Regeländerungen'], ['correction', 'Korrekturen'], ['thesis_check', 'Thesen-Checks']].map(([k, l]) => `<button class="btn small ${filter === k ? 'primary' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
       ${
         shown.length
           ? `<ul class="journal">${shown
@@ -1180,6 +1265,7 @@ function viewJournal() {
                   body = `<strong>Dividende${e.symbol ? ` ${esc(e.symbol)}` : ''}</strong> CHF ${chf(e.netChf, 2)} netto${typeof e.withholdingChf === 'number' && e.withholdingChf ? ` <small class="muted">(Quellensteuer CHF ${chf(e.withholdingChf, 2)})</small>` : ''}${typeof e.cashAfterChf === 'number' ? ` <small class="muted">· Barbestand danach CHF ${chf(e.cashAfterChf)}</small>` : ''}${e.note ? `<br><small class="muted">${esc(e.note)}</small>` : ''}`;
                 else if (e.kind === 'depot_change') body = `Depot ${esc(e.action)}: <strong>${esc(e.summary)}</strong>`;
                 else if (e.kind === 'rule_change') body = `Regel ${esc(e.action)}: ${esc(e.summary)}`;
+                else if (e.kind === 'thesis_check') body = `Thesen-Check <strong>${esc(e.symbol)}</strong>: ${esc(THESIS_VERDICTS[e.verdict] || e.verdict)}${e.note ? ` · ${esc(e.note)}` : ''}${e.secondDelay ? ' · <span class="neg">zum zweiten Mal verzögert</span>' : ''}`;
                 else if (e.kind === 'correction') body = `Korrektur <strong>${esc(e.symbol)}</strong>: ${esc(e.reason)}${e.after ? ` · neu ${e.after.shares == null ? '? ' : num(e.after.shares, 0)} Stück, Einstand ${num(e.after.costPrice)}` : ' · Position entfernt'}`;
                 else body = esc(e.text || '');
                 if (multiDepot() && e.depotId) body += ` <span class="chip">${esc(depotName(e.depotId))}</span>`;

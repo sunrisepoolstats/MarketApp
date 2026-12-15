@@ -42,6 +42,9 @@ Einrichtung Schritt für Schritt: [docs/ANLEITUNG.md](docs/ANLEITUNG.md)
 | Verkauf | Trailing-Stop | % unter dem Höchstkurs seit Kauf |
 | Verkauf | Volatilitäts-Stop | Faktor × Monatsschwankung (1 Jahr), Minimum/Maximum, ab Höchstkurs |
 | Depot | Maximales Gewicht | % pro Titel (sperrt Nachkäufe; wahlweise Verkaufssignal) |
+| Depot | Sektor-Budget | Name, Titel des Sektors, höchstens % des Depots (sperrt Käufe im Sektor) |
+| Depot | Reserve an freiem Geld | mindestens % des Depots frei (sperrt Käufe) |
+| Überprüfen | Thesen-Check fällig | alle n Monate ab letztem Check; meldet fehlende These |
 | Depot | Maximale Anzahl Trades | pro Monat (sperrt Käufe, Verkäufe bleiben aktiv) |
 
 Ein Titel steht auf *beobachten*, wenn er höchstens 5 % von einer Auslöseschwelle entfernt ist oder ein Kaufsignal gesperrt ist. Die Regeldefinitionen stehen in [`js/engine/rules.js`](js/engine/rules.js); App und Prüflauf verwenden denselben Code.
