@@ -11,7 +11,7 @@ function load() {
 export async function fetchDaily(symbol) {
   const q = load().quotes[symbol];
   if (!q) throw new Error('Symbol nicht gefunden');
-  return { currency: q.currency, series: q.series, exchange: 'fixture', name: q.name || null };
+  return { currency: q.currency, series: q.series, dividends: q.dividends || [], exchange: 'fixture', name: q.name || null };
 }
 
 export async function fetchFxToChf(currency) {

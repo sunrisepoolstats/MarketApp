@@ -36,6 +36,7 @@ Einrichtung Schritt für Schritt: [docs/ANLEITUNG.md](docs/ANLEITUNG.md)
 | Kauf | Rücksetzer vom Hoch | % unter dem 52-Wochen-Hoch |
 | Nachkauf | Kurs unter Einstand (Stufen) | Stufen in %, Tranchengrösse |
 | Nachkauf | Zukauf im Aufwärtstrend | Band in % unter dem 52-Wochen-Hoch, nur über der 200-Tage-Linie, Tranche CHF |
+| Nachkauf | Dividenden-Zukauf (Rendite) | Rendite ≥ Ø 5 Jahre (+ Zuschlag) oder feste Mindestrendite; nicht nach Kürzung; Tranche CHF |
 | Nachkauf | Mindestabstand | Tage seit dem letzten Kauf (sperrt Käufe) |
 | Verkauf | Stop-Loss | % unter Einstand oder feste Marke |
 | Verkauf | Gewinnziel | % über Einstand, Anteil verkaufen |
@@ -44,6 +45,7 @@ Einrichtung Schritt für Schritt: [docs/ANLEITUNG.md](docs/ANLEITUNG.md)
 | Depot | Maximales Gewicht | % pro Titel (sperrt Nachkäufe; wahlweise Verkaufssignal) |
 | Depot | Sektor-Budget | Name, Titel des Sektors, höchstens % des Depots (sperrt Käufe im Sektor) |
 | Depot | Reserve an freiem Geld | mindestens % des Depots frei (sperrt Käufe) |
+| Überprüfen | Dividende gekürzt | Rückgang der Jahresdividende ab x % oder seit 18 Monaten keine Zahlung |
 | Überprüfen | Thesen-Check fällig | alle n Monate ab letztem Check; meldet fehlende These |
 | Depot | Maximale Anzahl Trades | pro Monat (sperrt Käufe, Verkäufe bleiben aktiv) |
 
@@ -68,3 +70,5 @@ Das Anthropic-SDK liegt gebündelt in `js/vendor/anthropic-sdk.js` (neu erzeugen
 `depot.json`: `{ depots: [{ id, name, bank, purpose, note }], positions: [{ ..., depotId }] }`. Ältere Dateien ohne `depots` werden beim Laden ins Depot «Hauptdepot» (`d_haupt`) übernommen (`normalizeDepot`). Regeln: `scope.depotIds` (optional). Höchstkurs für den Trailing-Stop in `state.json` pro `depotId/Titel`.
 
 Die Kursquelle liegt in `check/sources/`. Jede Quelle exportiert `fetchDaily(symbol)` und `fetchFxToChf(currency)`; gewählt wird sie mit der Umgebungsvariable `PRICE_SOURCE` (Standard `yahoo`).
+
+Kaufsignale werden immer per Push gemeldet, auch wenn eine Sperre (Gewicht, Sektor, Reserve, Abstand, Monatslimit) greift; der Grund steht dann in Klammern, ohne Beträge.

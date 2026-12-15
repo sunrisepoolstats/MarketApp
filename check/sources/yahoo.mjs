@@ -1,6 +1,6 @@
 // Kursquelle Yahoo Finance (inoffizielle Chart-Schnittstelle, Tagesschlusskurse).
 // Jede Kursquelle exportiert dieselben zwei Funktionen, damit sie austauschbar ist:
-//   fetchDaily(symbol)   -> { currency, series: [{ date: 'YYYY-MM-DD', close }] }  (älteste zuerst)
+//   fetchDaily(symbol)   -> { currency, series: [{ date: 'YYYY-MM-DD', close }], dividends: [{ date, amount }] }  (älteste zuerst)
 //   fetchFxToChf(cur)    -> Zahl (1 Einheit cur in CHF)
 
 const BASE = 'https://query1.finance.yahoo.com/v8/finance/chart/';
@@ -23,8 +23,9 @@ async function getJson(url, tries = 3) {
   throw lastErr;
 }
 
-export async function fetchDaily(symbol, { range = '2y' } = {}) {
-  const json = await getJson(`${BASE}${encodeURIComponent(symbol)}?range=${range}&interval=1d&includePrePost=false`);
+export async function fetchDaily(symbol, { range = '5y' } = {}) {
+  // 5 Jahre: für die durchschnittliche Dividendenrendite; events=div liefert die Ausschüttungen mit.
+  const json = await getJson(`${BASE}${encodeURIComponent(symbol)}?range=${range}&interval=1d&includePrePost=false&events=div`);
   const r = json?.chart?.result?.[0];
   if (!r) throw new Error(json?.chart?.error?.description || 'Keine Daten');
   const offset = r.meta?.gmtoffset ?? 0;
@@ -45,7 +46,11 @@ export async function fetchDaily(symbol, { range = '2y' } = {}) {
   });
   const series = [...byDate.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, close]) => ({ date, close }));
   if (!series.length) throw new Error('Keine Schlusskurse');
-  return { currency, series, exchange: r.meta?.exchangeName || null, name: r.meta?.longName || r.meta?.shortName || null };
+  const dividends = Object.values(r.events?.dividends || {})
+    .filter((d) => d && d.amount > 0 && d.date)
+    .map((d) => ({ date: new Date((d.date + offset) * 1000).toISOString().slice(0, 10), amount: Math.round(d.amount * factor * 1e6) / 1e6 }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return { currency, series, dividends, exchange: r.meta?.exchangeName || null, name: r.meta?.longName || r.meta?.shortName || null };
 }
 
 export async function fetchFxToChf(currency) {

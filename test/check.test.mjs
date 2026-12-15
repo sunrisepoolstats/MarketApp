@@ -150,3 +150,14 @@ test('Prüflauf plant die Meldung bei ntfy auf 12 Uhr, manuell sofort', async ()
   assert.equal(got[1].url, '/topic');
   assert.equal(got[1].at, undefined);
 });
+
+test('Gesperrte Kaufsignale werden trotzdem gemeldet (mit Grund, ohne Beträge)', () => {
+  const { dir, fixture } = setup();
+  writeFileSync(join(dir, 'rules.json'), JSON.stringify({ rules: [
+    { id: 'r1', type: 'below_cost_steps', enabled: true, scope: { all: true }, params: { steps: [10, 20], tranche: 500, trancheUnit: 'chf' } },
+    { id: 'r9', type: 'max_weight', enabled: true, scope: { all: true }, params: { pct: 1, onExceed: 'block' } },
+  ] }));
+  const out = run(dir, fixture, '2026-12-14');
+  assert.match(out, /Neu: UPX: Nachkauf – Kurs unter Basis \(Stufen\) \(gesperrt: Gewicht bereits/);
+  assert.doesNotMatch(out, /CHF \d/);
+});
