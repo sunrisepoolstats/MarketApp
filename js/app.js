@@ -339,6 +339,7 @@ function openPosition(key) {
       <dt>G/V</dt><dd class="${cls(r.pnlChf)}">${pct(r.pnlPct)} in ${esc(r.currency)} · CHF ${chf(r.pnlChf, 2)} (${pct(r.pnlPctChf)})</dd>
       <dt>50-/200-Tage-Linie</dt><dd>${num(q?.sma50)} / ${num(q?.sma200)}</dd>
       <dt>52-Wochen-Hoch</dt><dd>${num(q?.high52w)}</dd>
+      ${q?.divYield != null ? `<dt>Dividendenrendite</dt><dd>${pct(q.divYield * 100, false)} <small class="muted">(Jahresdividende ${num(q.divAnnual)}${q.divYieldAvg5y ? `, Ø 5 Jahre ${pct(q.divYieldAvg5y * 100, false)}` : ''})</small></dd>` : ''}
       <dt>Höchstkurs seit Kauf/Stichtag</dt><dd>${hi ? `${num(hi.high)} <small class="muted">(ab ${date(hi.since)})</small>` : '–'}</dd>
       <dt>Kursquelle</dt><dd><code>${esc(r.yahoo)}</code></dd>
       <dt>Depot</dt><dd>${esc(dp?.name || '–')}${dp?.bank ? ` · ${esc(dp.bank)}` : ''}${dp?.purpose ? ` · ${esc(dp.purpose)}` : ''}</dd>

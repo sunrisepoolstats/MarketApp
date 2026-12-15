@@ -79,6 +79,16 @@ export const RULE_TYPES = {
       { key: 'tranche', label: 'Tranche in CHF', type: 'number', min: 0, step: 'any', default: 1000 },
     ],
   },
+  dividend_yield_buy: {
+    group: 'nachkauf',
+    label: 'Dividenden-Zukauf (Rendite)',
+    help: 'Für Dividendentitel: Zukauf in einer Delle, gemessen an der Dividendenrendite (letzte Jahresdividende / Kurs). Signal, wenn die Rendite mindestens dem Durchschnitt der letzten 5 Jahre (plus Zuschlag) oder einer festen Mindestrendite entspricht. Kein Signal, wenn die Dividende gekürzt oder ausgesetzt wurde. Gilt auch für Watchlist-Titel (dann als Kauf).',
+    params: [
+      { key: 'mode', label: 'Massstab', type: 'select', options: [['avg', 'Ø-Rendite der letzten 5 Jahre'], ['fixed', 'feste Mindestrendite']], default: 'avg' },
+      { key: 'value', label: 'Zuschlag auf die Ø-Rendite in % bzw. Mindestrendite in %', type: 'number', min: 0, max: 50, step: 'any', required: true, default: 0 },
+      { key: 'tranche', label: 'Tranche in CHF', type: 'number', min: 0, step: 'any', default: 1000 },
+    ],
+  },
   min_gap_days: {
     group: 'nachkauf',
     label: 'Mindestabstand zwischen Käufen',
@@ -146,6 +156,12 @@ export const RULE_TYPES = {
     help: 'Sperrt Käufe und Nachkäufe, wenn danach weniger freies Geld im Depot bliebe als dieser Anteil des Depotwerts. Wirkt nur, wenn der Barbestand des Depots erfasst ist.',
     constraint: true,
     params: [{ key: 'pct', label: 'Mindestens % des Depots frei', type: 'number', min: 0, max: 100, step: 'any', required: true, default: 5 }],
+  },
+  dividend_cut: {
+    group: 'pruefen',
+    label: 'Dividende gekürzt',
+    help: 'Warnt, wenn die letzte Jahresdividende um mindestens diesen Prozentsatz unter der vorherigen liegt oder seit über 18 Monaten nichts mehr bezahlt wurde. Bei Dividendentiteln der wichtigste Grund, die Position zu überprüfen. Kleine Rückgänge können von Wechselkursen kommen (z.B. Dividende in USD festgelegt, in CHF bezahlt).',
+    params: [{ key: 'pct', label: 'Rückgang mindestens (%)', type: 'number', min: 1, max: 100, step: 'any', required: true, default: 10 }],
   },
   thesis_review: {
     group: 'pruefen',
@@ -232,6 +248,13 @@ export function describeRule(rule, depots = null) {
       break;
     case 'vol_stop':
       text = `Volatilitäts-Stop ${p.mult} × Monatsschwankung` + (p.minPct || p.maxPct ? ` (${p.minPct ?? '–'} bis ${p.maxPct ?? '–'} %)` : '') + ' unter Höchstkurs seit Kauf/Stichtag';
+      break;
+    case 'dividend_yield_buy':
+      text = p.mode === 'fixed' ? `Dividenden-Zukauf ab ${p.value} % Rendite` : `Dividenden-Zukauf ab Ø-Rendite 5 Jahre${Number(p.value) ? ` + ${p.value} %` : ''}`;
+      if (p.tranche) text += `, Tranche ${p.tranche} CHF`;
+      break;
+    case 'dividend_cut':
+      text = `Warnung bei Dividendenkürzung ab ${p.pct} %`;
       break;
     case 'sector_budget':
       text = `Sektor «${p.name}» höchstens ${p.pct} % des Depots`;
@@ -439,6 +462,36 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           else if (close <= level * (1 + NEAR)) add(rule, 'verkauf', 'near', `Nahe Volatilitäts-Stop (Marke ${round4(level)}, Abstand ${pct(dist)})`);
           break;
         }
+        case 'dividend_yield_buy': {
+          if (q.divYield == null) break;
+          const action = kind === 'position' ? 'nachkauf' : 'kauf';
+          const cut = q.divSuspended || (q.divPrevAnnual > 0 && q.divAnnual < q.divPrevAnnual * 0.9);
+          let th;
+          if (p.mode === 'fixed') th = Number(p.value) / 100;
+          else if (q.divYieldAvg5y > 0) th = q.divYieldAvg5y * (1 + Number(p.value || 0) / 100);
+          if (!(th > 0)) break;
+          const y = q.divYield;
+          const ref = p.mode === 'fixed' ? `Schwelle ${pct(th)}` : `Ø 5 Jahre ${pct(q.divYieldAvg5y)}${Number(p.value) ? `, Schwelle ${pct(th)}` : ''}`;
+          const tr = p.tranche ? `, Tranche ${p.tranche} CHF` : '';
+          if (cut) {
+            if (y >= th * 0.95) add(rule, action, 'near', `Rendite ${pct(y)} (${ref}), aber Dividende gekürzt: kein Zukauf`);
+            break;
+          }
+          if (y >= th) add(rule, action, 'triggered', `Dividendenrendite ${pct(y)} (${ref}), Kurs ${round4(close)}, Rendite-Marke ${round4(q.divAnnual / th)}${tr}`);
+          else if (y >= th * 0.95) add(rule, action, 'near', `Dividendenrendite ${pct(y)} nahe Schwelle (${ref}), Rendite-Marke ${round4(q.divAnnual / th)}`);
+          break;
+        }
+        case 'dividend_cut': {
+          if (q.divAnnual == null) break;
+          if (q.divSuspended) {
+            add(rule, 'pruefen', 'triggered', `Keine Dividende mehr seit ${q.divLastDate}`, `susp${q.divLastDate}`);
+            break;
+          }
+          if (!(q.divPrevAnnual > 0)) break;
+          const drop = 1 - q.divAnnual / q.divPrevAnnual;
+          if (drop >= Number(p.pct) / 100) add(rule, 'pruefen', 'triggered', `Dividende um ${pct(drop)} gekürzt (${round4(q.divPrevAnnual)} → ${round4(q.divAnnual)})`, `cut${q.divLastDate}`);
+          break;
+        }
         case 'thesis_review': {
           if (kind !== 'position') break;
           const last = row.thesisCheckedAt || row.startDate || null;
@@ -549,7 +602,7 @@ export function trancheChf(rule, close, fx) {
   const t = Number(rule?.params?.tranche);
   if (!(t > 0)) return null;
   if (rule.type === 'below_cost_steps' && rule.params.trancheUnit === 'shares') return t * close * (fx || 0);
-  if (rule.type === 'below_cost_steps' || rule.type === 'trend_pullback') return t;
+  if (rule.type === 'below_cost_steps' || rule.type === 'trend_pullback' || rule.type === 'dividend_yield_buy') return t;
   return null;
 }
 

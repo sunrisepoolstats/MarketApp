@@ -18,7 +18,7 @@
 
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { computeIndicators, highSince } from '../js/engine/indicators.js';
+import { computeIndicators, highSince, dividendIndicators } from '../js/engine/indicators.js';
 import { evaluate, RULE_TYPES, ACTION_LABELS } from '../js/engine/rules.js';
 import { normalizeDepot, posKey, fillStartPrices, basisMap, basisOf } from '../js/engine/portfolio.js';
 
@@ -79,8 +79,8 @@ export async function main() {
   const seriesBySymbol = {};
   await mapLimit([...instruments.values()], 4, async (ins) => {
     try {
-      const { currency, series } = await source.fetchDaily(ins.yahoo);
-      const ind = computeIndicators(series);
+      const { currency, series, dividends } = await source.fetchDaily(ins.yahoo);
+      const ind = { ...computeIndicators(series), ...(dividendIndicators(series, dividends) || {}) };
       seriesBySymbol[ins.symbol] = series;
       quotes[ins.symbol] = { yahoo: ins.yahoo, currency, ...ind, stale: false };
       if (ins.currency && currency && ins.currency !== currency) {
@@ -131,7 +131,8 @@ export async function main() {
   const newState = { ...state, highSinceBuy };
   const result = evaluate({ depot, watchlist, rules, prices, state: newState, journal, today });
 
-  const triggered = result.items.flatMap((it) => it.signals.filter((s) => s.state === 'triggered' && !s.blockedBy).map((s) => ({ ...s, symbol: it.symbol, depotName: it.depotName })));
+  // Kaufsignale werden immer gemeldet, auch wenn Budget, Reserve oder Gewicht sie sperren (mit Grund).
+  const triggered = result.items.flatMap((it) => it.signals.filter((s) => s.state === 'triggered' && (!s.blockedBy || s.action === 'kauf' || s.action === 'nachkauf')).map((s) => ({ ...s, symbol: it.symbol, depotName: it.depotName })));
   const multi = depot.depots.length > 1;
   const prevKeys = new Set(state.lastTriggered || []);
   const fresh = triggered.filter((s) => !prevKeys.has(s.key));
@@ -153,7 +154,7 @@ export async function main() {
   await writeJson('state.json', newState);
 
   const failedAll = instruments.size > 0 && Object.values(quotes).every((q) => q.stale);
-  const lines = fresh.map((s) => `${s.symbol}${multi && s.depotName ? ` (${s.depotName})` : ''}: ${ACTION_LABELS[s.action] || s.action} – ${s.ruleType === 'watchlist_entry' ? 'Einstiegsmarke Watchlist' : RULE_TYPES[s.ruleType]?.label || s.ruleType}`);
+  const lines = fresh.map((s) => `${s.symbol}${multi && s.depotName ? ` (${s.depotName})` : ''}: ${ACTION_LABELS[s.action] || s.action} – ${s.ruleType === 'watchlist_entry' ? 'Einstiegsmarke Watchlist' : RULE_TYPES[s.ruleType]?.label || s.ruleType}${s.blockedBy ? ` (gesperrt: ${noAmounts(s.blockedBy)})` : ''}`);
   console.log(`Prüflauf ${today}: ${instruments.size} Titel, ${triggered.length} Regeln ausgelöst, davon ${fresh.length} neu.`);
   for (const p of problems) console.log(`Hinweis: ${p}`);
   for (const l of lines) console.log(`Neu: ${l}`);
@@ -169,6 +170,11 @@ export async function main() {
     await notify(message);
   }
   return { signals, prices, message };
+}
+
+/** Push-Texte enthalten keine Beträge: CHF-Angaben aus Sperrgründen entfernen. */
+export function noAmounts(t) {
+  return String(t).replace(/,?\s*\(?(verfügbar )?CHF\s*[\d'’.,]+\)?/g, '');
 }
 
 /** Kurzer Tagesbericht ohne Beträge: Titel, Signale, Tagesveränderung in %. */

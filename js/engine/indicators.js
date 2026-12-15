@@ -47,6 +47,46 @@ export function annualVol(closes) {
   return Math.sqrt(varc) * Math.sqrt(252);
 }
 
+/**
+ * Dividenden-Kennzahlen aus Kursreihe und Ausschüttungen (beide älteste zuerst, gleiche Währung).
+ * Jahresdividende = Summe der letzten n Zahlungen, n = Zahlungen pro Jahr (aus den letzten 2 Jahren
+ * geschätzt). Das ist robuster als ein fixes 12-Monats-Fenster, wenn sich der Zahltag verschiebt.
+ * Ø-Rendite 5 Jahre = (Dividenden der letzten 5 Jahre / Jahre) / Durchschnittskurs derselben Zeit.
+ */
+export function dividendIndicators(series, dividends) {
+  if (!series?.length || !dividends?.length) return null;
+  const lastDate = series.at(-1).date;
+  const close = series.at(-1).close;
+  const minus = (iso, days) => new Date(Date.parse(iso) - days * 86400000).toISOString().slice(0, 10);
+  const recent = dividends.filter((d) => d.date > minus(lastDate, 730));
+  const perYear = Math.max(1, Math.min(12, Math.round(recent.length / 2) || 1));
+  const lastN = dividends.slice(-perYear);
+  const prevN = dividends.slice(-2 * perYear, -perYear);
+  const annual = lastN.reduce((a, d) => a + d.amount, 0);
+  const prevAnnual = prevN.length === perYear ? prevN.reduce((a, d) => a + d.amount, 0) : null;
+  const lastPaid = dividends.at(-1).date;
+  // Ausgesetzt: seit mehr als 18 Monaten (bzw. dem Doppelten des Zahlungsabstands) nichts bezahlt
+  const suspended = lastPaid < minus(lastDate, Math.max(548, (730 / perYear) * 1.5));
+  const from5 = minus(lastDate, 5 * 365);
+  const s5 = series.filter((p) => p.date > from5);
+  const years = (Date.parse(lastDate) - Date.parse(s5[0].date)) / (365 * 86400000);
+  let avgYield5y = null;
+  if (years >= 3.5) {
+    const divSum = dividends.filter((d) => d.date > from5).reduce((a, d) => a + d.amount, 0);
+    const avgPrice = s5.reduce((a, p) => a + p.close, 0) / s5.length;
+    if (divSum > 0 && avgPrice > 0) avgYield5y = divSum / years / avgPrice;
+  }
+  return {
+    divAnnual: suspended ? 0 : annual,
+    divPrevAnnual: prevAnnual,
+    divPerYear: perYear,
+    divLastDate: lastPaid,
+    divSuspended: suspended,
+    divYield: close > 0 ? (suspended ? 0 : annual) / close : null,
+    divYieldAvg5y: avgYield5y,
+  };
+}
+
 /** Höchster Schlusskurs ab einem Datum (inklusive), für den Trailing-Stop. */
 export function highSince(series, sinceDate) {
   const pts = sinceDate ? series.filter((p) => p.date >= sinceDate) : [];
