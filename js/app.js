@@ -1356,7 +1356,7 @@ function viewSettings() {
     </section>
     ${store.data ? `<section class="card">
       <h2>Push-Meldungen</h2>
-      <p class="muted">Der Prüflauf läuft Montag bis Freitag um ${runTimeLocal()} (nach Börsenschluss in New York). Ohne Tagesbericht kommt eine Meldung nur, wenn eine Regel neu auslöst.</p>
+      <p class="muted">Der Prüflauf läuft Montag bis Freitag um ${runTimeLocal()} (nach Börsenschluss in New York). Die Push-Meldung kommt am nächsten Tag um 12:00 Uhr Zürcher Zeit, also Dienstag bis Samstag. Verspätet sich der Lauf über Mittag hinaus, kommt sie sofort nach dem Lauf. Ein Lauf, den du von Hand startest, meldet sich sofort. Ohne Tagesbericht kommt eine Meldung nur, wenn eine Regel neu auslöst.</p>
       <label class="inline"><input type="checkbox" id="daily" ${store.data.rules.notify?.dailyReport ? 'checked' : ''}> Tagesbericht: nach jedem Prüflauf eine kurze Meldung, auch wenn nichts ausgelöst hat</label>
       <p class="muted small">Die Meldung enthält keine Beträge, nur Anzahl Titel, Signale und die Tagesveränderung in Prozent. Gilt ab dem nächsten Prüflauf.</p>
     </section>` : ''}

@@ -104,3 +104,49 @@ test('Tagesbericht: Meldung auch ohne neue Signale, ohne Beträge', () => {
   const body = out.slice(out.indexOf('Tagesbericht')).split('\n').slice(1).join('\n');
   assert.doesNotMatch(body.replace(/[+-]?\d+\.\d %/g, ''), /\d+\.\d/, 'keine Beträge');
 });
+
+test('Push-Zeitpunkt: Mittag in Zürich, Winter- und Sommerzeit', async () => {
+  const { deliveryTime, zurichNoon } = await import('../check/run.mjs');
+  // Winter (UTC+1): Lauf 22:30 UTC = 23:30 Zürich -> morgen 11:00 UTC
+  assert.equal(deliveryTime(new Date('2026-12-15T22:30:00Z')).toISOString(), '2026-12-16T11:00:00.000Z');
+  // Reserve 01:30 UTC = 02:30 Zürich -> heute 11:00 UTC
+  assert.equal(deliveryTime(new Date('2026-12-16T01:30:00Z')).toISOString(), '2026-12-16T11:00:00.000Z');
+  // Verspätet am Nachmittag -> sofort
+  assert.equal(deliveryTime(new Date('2026-12-15T16:12:00Z')), null);
+  // Sommer (UTC+2): 22:30 UTC = 00:30 Zürich -> heute 10:00 UTC
+  assert.equal(deliveryTime(new Date('2026-07-07T22:30:00Z')).toISOString(), '2026-07-08T10:00:00.000Z');
+  // Umstellungstage
+  assert.equal(zurichNoon('2026-03-29').toISOString(), '2026-03-29T10:00:00.000Z');
+  assert.equal(zurichNoon('2026-10-25').toISOString(), '2026-10-25T11:00:00.000Z');
+  // Freitagabend -> Samstag Mittag
+  assert.equal(deliveryTime(new Date('2026-12-18T22:30:00Z')).toISOString(), '2026-12-19T11:00:00.000Z');
+});
+
+test('Prüflauf plant die Meldung bei ntfy auf 12 Uhr, manuell sofort', async () => {
+  const { createServer } = await import('node:http');
+  const { execFile } = await import('node:child_process');
+  const got = [];
+  const srv = createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => (b += c));
+    req.on('end', () => {
+      got.push({ url: req.url, at: req.headers.at, body: b });
+      res.end('{}');
+    });
+  }).listen(0);
+  const port = srv.address().port;
+  const go = (extra) =>
+    new Promise((ok, fail) => {
+      const { dir, fixture } = setup();
+      execFile('node', [runScript, '--data', dir], { env: { ...process.env, PRICE_SOURCE: 'fixture', FIXTURE_FILE: fixture, RUN_DATE: '2026-12-15', NTFY_TOPIC: 'topic', NTFY_SERVER: `http://127.0.0.1:${port}`, ...extra } }, (e, out) => (e ? fail(e) : ok(out)));
+    });
+  const out = await go({ NOW: '2026-12-15T22:30:00Z', NOTIFY_NOW: '' });
+  assert.match(out, /geplant für 2026-12-16 12:00 Uhr Zürich/);
+  await go({ NOW: '2026-12-15T22:30:00Z', NOTIFY_NOW: '1' });
+  srv.close();
+  assert.equal(got.length, 2);
+  assert.equal(got[0].url, '/topic/marketapp-2026-12-16');
+  assert.equal(got[0].at, String(Date.parse('2026-12-16T11:00:00Z') / 1000));
+  assert.equal(got[1].url, '/topic');
+  assert.equal(got[1].at, undefined);
+});
