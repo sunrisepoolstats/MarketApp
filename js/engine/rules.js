@@ -71,6 +71,7 @@ export const RULE_TYPES = {
   },
   trend_pullback: {
     group: 'nachkauf',
+    watch: true,
     label: 'Zukauf im Aufwärtstrend (Rücksetzer)',
     help: 'Zukaufen nach einer Delle, solange der Trend intakt ist: Kurs liegt im gewählten Band unter dem 52-Wochen-Hoch und zugleich über der 200-Tage-Linie. Fällt der Kurs unter die 200-Tage-Linie, gibt es kein Signal (kein Verbilligen im Abwärtstrend). Gilt auch für Watchlist-Titel (dann als Kauf).',
     params: [
@@ -81,6 +82,7 @@ export const RULE_TYPES = {
   },
   dividend_yield_buy: {
     group: 'nachkauf',
+    watch: true,
     label: 'Dividenden-Zukauf (Rendite)',
     help: 'Für Dividendentitel: Zukauf in einer Delle, gemessen an der Dividendenrendite (letzte Jahresdividende / Kurs). Signal, wenn die Rendite mindestens dem Durchschnitt der letzten 5 Jahre (plus Zuschlag) oder einer festen Mindestrendite entspricht. Kein Signal, wenn die Dividende gekürzt oder ausgesetzt wurde. Gilt auch für Watchlist-Titel (dann als Kauf).',
     params: [
@@ -159,6 +161,7 @@ export const RULE_TYPES = {
   },
   dividend_cut: {
     group: 'pruefen',
+    watch: true,
     label: 'Dividende gekürzt',
     help: 'Warnt, wenn die letzte Jahresdividende um mindestens diesen Prozentsatz unter der vorherigen liegt oder seit über 18 Monaten nichts mehr bezahlt wurde. Bei Dividendentiteln der wichtigste Grund, die Position zu überprüfen. Kleine Rückgänge können von Wechselkursen kommen (z.B. Dividende in USD festgelegt, in CHF bezahlt).',
     params: [{ key: 'pct', label: 'Rückgang mindestens (%)', type: 'number', min: 1, max: 100, step: 'any', required: true, default: 10 }],
@@ -363,7 +366,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
       const p = rule.params || {};
       const def = RULE_TYPES[rule.type];
       if (!def) continue;
-      if (kind === 'watch' && def.group !== 'kauf') continue;
+      if (kind === 'watch' && def.group !== 'kauf' && !def.watch) continue;
 
       switch (rule.type) {
         case 'price_level': {

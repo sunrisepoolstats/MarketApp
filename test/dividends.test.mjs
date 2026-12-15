@@ -67,3 +67,15 @@ test('Push ohne Beträge', () => {
   assert.equal(noAmounts('Tranche würde die Reserve von 5 % unterschreiten (verfügbar CHF 585)'), 'Tranche würde die Reserve von 5 % unterschreiten');
   assert.equal(noAmounts('Sektor «Rohstoffe» bereits 25.5 % (Budget 25 %)'), 'Sektor «Rohstoffe» bereits 25.5 % (Budget 25 %)');
 });
+
+test('Dividenden- und Trendregeln gelten auch für Watchlist-Titel', () => {
+  const res = evaluate({ depot: { depots: [], positions: [] }, watchlist: { items: [{ symbol: 'W', currency: 'CHF' }] }, rules: { rules: [
+    rule('dividend_yield_buy', { mode: 'avg', value: 0 }),
+    rule('dividend_cut', { pct: 10 }),
+    rule('trend_pullback', { minPct: 5, maxPct: 15 }),
+  ] }, prices: { quotes: { W: { close: 90, high52w: 100, sma200: 80, divAnnual: 4, divPrevAnnual: 5, divYield: 0.06, divYieldAvg5y: 0.05, divLastDate: '2026-04-01' } }, fx: { CHF: 1 } }, state: {}, journal: { entries: [] }, today: '2026-12-15' });
+  const s = res.items[0].signals;
+  assert.ok(s.some((x) => x.ruleType === 'trend_pullback' && x.action === 'kauf' && x.state === 'triggered'));
+  assert.ok(s.some((x) => x.ruleType === 'dividend_cut' && x.state === 'triggered'));
+  assert.ok(s.some((x) => x.ruleType === 'dividend_yield_buy' && x.state === 'near'), 'nach Kürzung kein Kauf');
+});
