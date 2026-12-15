@@ -1,7 +1,7 @@
 import { store, newId, todayIso } from './store.js';
 import { loadSettings, saveSettings, clearSettings, Repo } from './github.js';
 import { esc, num, chf, pct, cls, date, dateTime, toast, modal, formData, busy } from './ui.js';
-import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filterPositions, groupTotals, fillStartPrices, withStart, basisMap } from './engine/portfolio.js';
+import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filterPositions, groupTotals, fillStartPrices, withStart, basisMap, applyDividend, dividendStats } from './engine/portfolio.js';
 import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps, appliesTo } from './engine/rules.js';
 import { viewChat, viewChatSettings, loadClaudeSettings, saveClaudeSettings } from './chat.js';
 import { showTransfer, scanTransfer } from './transfer.js';
@@ -233,6 +233,8 @@ function viewOverview() {
   const viewDepots = d.depot.depots.filter((x) => view.by === 'all' || (view.by === 'depot' ? x.id === view.value : (x[view.by] || '') === view.value));
   const cashKnown = viewDepots.filter((x) => x.cashChf != null);
   const cash = cashKnown.reduce((a, x) => a + x.cashChf, 0);
+  const divs = dividendStats(d.journal, { depotIds: viewDepots.map((x) => x.id), today: todayIso() });
+  const pool = viewDepots.reduce((a, x) => a + (x.dividendPoolChf || 0), 0);
 
   main.innerHTML = `
     ${
@@ -244,7 +246,8 @@ function viewOverview() {
     <section class="kpis">
       <div class="kpi"><span>${multi && view.by !== 'all' ? esc(viewLabel(view)) : 'Depotwert'}</span><strong>CHF ${chf(v.totalChf)}</strong></div>
       <div class="kpi"><span title="gegenüber Startkurs bzw. Einstand, je nach Depot">G/V seit Basis</span><strong class="${cls(v.pnlChf)}">CHF ${chf(v.pnlChf)}</strong><small class="${cls(v.pnlChf)}">${pct(v.costTotalChf ? (v.pnlChf / v.costTotalChf) * 100 : null)}</small></div>
-      ${cashKnown.length ? `<div class="kpi"><span title="Freier Investitionsbetrag${cashKnown.length < viewDepots.length ? ' (nicht bei allen Depots erfasst)' : ''}">Frei investierbar</span><strong class="${cash < 0 ? 'neg' : ''}">CHF ${chf(cash)}</strong><small class="muted">total inkl. Wertschriften CHF ${chf(v.totalChf + cash)}</small></div>` : ''}
+      ${cashKnown.length ? `<div class="kpi"><span title="Barbestand bzw. freier Investitionsbetrag${cashKnown.length < viewDepots.length ? ' (nicht bei allen Depots erfasst)' : ''}">Barbestand</span><strong class="${cash < 0 ? 'neg' : ''}">CHF ${chf(cash)}</strong><small class="muted">total inkl. Wertschriften CHF ${chf(v.totalChf + cash)}</small></div>` : ''}
+      ${divs.count || pool > 0 ? `<div class="kpi"><span title="Dividenden netto (nach Quellensteuer) laut Journal">Dividenden ${todayIso().slice(0, 4)}</span><strong>CHF ${chf(divs.yearChf)}</strong><small class="muted">zum Reinvestieren CHF ${chf(pool)}</small></div>` : ''}
       <div class="kpi"><span>Trades diesen Monat</span><strong>${monthTrades}${limitRule ? ` / ${esc(limitRule.params.count)}` : ''}</strong></div>
       <div class="kpi"><span>Letzter Prüflauf</span><strong class="small">${sig ? dateTime(sig.runAt) : 'noch keiner'}</strong></div>
     </section>
@@ -272,7 +275,7 @@ function viewOverview() {
     </section>
 
     <section class="card">
-      <div class="row-between"><h2>${multi ? esc(viewLabel(view)) : 'Depot'}</h2><div><button class="btn small" id="addpos">Position erfassen</button> <button class="btn small primary" data-trade="" data-depot="${esc(defaultDepot || '')}">Trade erfassen</button></div></div>
+      <div class="row-between"><h2>${multi ? esc(viewLabel(view)) : 'Depot'}</h2><div><button class="btn small" id="addpos">Position erfassen</button> <button class="btn small" id="adddiv">Dividende erfassen</button> <button class="btn small primary" data-trade="" data-depot="${esc(defaultDepot || '')}">Trade erfassen</button></div></div>
       <div class="tablewrap"><table class="grid">
         <thead><tr><th>Titel</th>${multi ? '<th>Depot</th>' : ''}<th class="r">Anzahl</th><th class="r">Kurs</th><th class="r" title="Startkurs (Neustart) oder Einstand, je nach Depot-Einstellung">Basis</th><th class="r">Wert CHF</th><th class="r">G/V %</th><th class="r">G/V CHF</th><th class="r">Gewicht</th><th>Status</th></tr></thead>
         <tbody>${rows
@@ -301,6 +304,7 @@ function viewOverview() {
   main.querySelectorAll('[data-trade]').forEach((b) => (b.onclick = () => openTradeForm(b.dataset.trade || null, b.dataset.depot || defaultDepot)));
   main.querySelectorAll('[data-pos]').forEach((tr) => (tr.onclick = () => openPosition(tr.dataset.pos)));
   document.getElementById('addpos').onclick = () => openCorrection(null, defaultDepot);
+  document.getElementById('adddiv').onclick = () => openDividendForm(defaultDepot);
   const viewSel = document.getElementById('view');
   if (viewSel)
     viewSel.onchange = () => {
@@ -319,6 +323,7 @@ function openPosition(key) {
   const hi = d.state?.highSinceBuy?.[key] ?? d.state?.highSinceBuy?.[symbol];
   const own = valuate(d.depot.positions.filter((p) => p.depotId === r.depotId), d.prices.quotes, d.prices.fx, d.depot.depots).rows.find((x) => x.symbol === symbol);
   const dp = d.depot.depots.find((x) => x.id === r.depotId);
+  const posDiv = dividendStats(d.journal, { depotId: r.depotId, symbol, today: todayIso() });
   const dlg = modal(`
     <h2>${esc(r.symbol)} <small class="muted">${esc(r.name || '')}</small></h2>
     ${statusChip(signalsFor(symbol, r.depotId))}
@@ -338,12 +343,17 @@ function openPosition(key) {
       <dt>Kursquelle</dt><dd><code>${esc(r.yahoo)}</code></dd>
       <dt>Depot</dt><dd>${esc(dp?.name || '–')}${dp?.bank ? ` · ${esc(dp.bank)}` : ''}${dp?.purpose ? ` · ${esc(dp.purpose)}` : ''}</dd>
       <dt>Gekauft ab</dt><dd>${r.openedAt ? date(r.openedAt) : '–'}</dd>
+      ${posDiv.count ? `<dt>Dividenden</dt><dd>CHF ${chf(posDiv.yearChf, 2)} in ${todayIso().slice(0, 4)} · total CHF ${chf(posDiv.totalChf, 2)} <small class="muted">(${posDiv.count} Gutschriften)</small></dd>` : ''}
       ${r.note ? `<dt>Notiz</dt><dd>${esc(r.note)}</dd>` : ''}
     </dl>
-    <p><button class="btn primary" data-act="trade">Trade erfassen</button> <button class="btn" data-act="fix">Korrigieren</button></p>`);
+    <p><button class="btn primary" data-act="trade">Trade erfassen</button> <button class="btn" data-act="div">Dividende erfassen</button> <button class="btn" data-act="fix">Korrigieren</button></p>`);
   dlg.querySelector('[data-act=trade]').onclick = () => {
     dlg.close();
     openTradeForm(symbol, r.depotId);
+  };
+  dlg.querySelector('[data-act=div]').onclick = () => {
+    dlg.close();
+    openDividendForm(r.depotId, symbol);
   };
   dlg.querySelector('[data-act=fix]').onclick = () => {
     dlg.close();
@@ -577,7 +587,7 @@ function openTradeForm(symbol, depotId = null) {
     const newTotal = cashNow != null ? total : side === 'buy' ? total + amount : total;
     const w = newTotal ? (after / newTotal) * 100 : 0;
     el('sizeAfter').value = amount ? `CHF ${chf(after)} · ${pct(w, false)} des Depots (heute ${pct(total ? (cur / total) * 100 : 0, false)})` : '–';
-    if (cashAfter != null && amount) el('amount').value += ` · frei danach CHF ${chf(cashAfter)}`;
+    if (cashAfter != null && amount) el('amount').value += ` · Barbestand danach CHF ${chf(cashAfter)}`;
 
     const warns = [];
     if (!el('ruleId').value) warns.push('Keine auslösende Regel: der Trade wird als <strong>Regelbruch</strong> markiert.');
@@ -586,7 +596,7 @@ function openTradeForm(symbol, depotId = null) {
     const lim = d.rules.rules.find((r) => r.enabled && r.type === 'max_trades_month');
     const mt = tradesInMonth(d.journal, el('date').value || todayIso());
     if (lim && mt >= Number(lim.params.count)) warns.push(`Du hast diesen Monat schon ${mt} Trades erfasst (Grenze ${esc(lim.params.count)}).`);
-    if (side === 'buy' && cashAfter != null && amount && cashAfter < 0) warns.push(`Der freie Betrag im Depot reicht nicht (frei CHF ${chf(cashNow)}, Kauf CHF ${chf(amount + fees)}).`);
+    if (side === 'buy' && cashAfter != null && amount && cashAfter < 0) warns.push(`Der Barbestand im Depot reicht nicht (Barbestand CHF ${chf(cashNow)}, Kauf CHF ${chf(amount + fees)}).`);
     if (side === 'buy' && form.querySelector('[name=thesisValid]:checked')?.value === 'nein') warns.push('Du kaufst, obwohl die These nicht mehr gilt.');
     if (side === 'sell' && pos && qty > pos.shares) warns.push(`Es sind nur ${num(pos.shares, 0)} Stück im Depot.`);
     if (side === 'sell' && !pos && !isNew) warns.push(`${esc(s)} liegt nicht im Depot «${esc(depotName(el('depotId').value))}».`);
@@ -639,7 +649,7 @@ function openTradeForm(symbol, depotId = null) {
         const elsewhere = data.depot.positions.find((p) => p.symbol === s);
         if (!isNew && !inDepot && elsewhere) trade.meta = { yahoo: elsewhere.yahoo, name: elsewhere.name, currency: elsewhere.currency, type: elsewhere.type };
         else if (!isNew && !inDepot && wl) trade.meta = { yahoo: wl.yahoo, name: wl.name, currency: wl.currency, type: wl.type || 'Aktie' };
-        const { depot, realizedChf, realizedBasis, cashAfter } = applyTrade(data.depot, trade);
+        const { depot, realizedChf, realizedBasis, cashAfter, reinvestedChf } = applyTrade(data.depot, trade);
         data.depot = { ...depot, updatedAt: new Date().toISOString() };
         if (f.side === 'buy' && wl) data.watchlist.items = data.watchlist.items.filter((w) => w.symbol !== s);
         data.journal.entries.push({
@@ -659,6 +669,7 @@ function openTradeForm(symbol, depotId = null) {
           realizedChf,
           ...(realizedBasis ? { realizedBasis } : {}),
           ...(cashAfter != null ? { cashAfterChf: cashAfter } : {}),
+          ...(reinvestedChf ? { reinvestedChf } : {}),
           ruleId: f.ruleId || null,
           ruleText: f.ruleId ? (rule ? describeRule(rule, depots()) : 'Watchlist-Einstiegsmarke') : null,
           ruleBreak: !f.ruleId,
@@ -669,6 +680,79 @@ function openTradeForm(symbol, depotId = null) {
     ).then(() => {
       dlg.close();
       toast(f.ruleId ? 'Trade gespeichert' : 'Trade gespeichert und als Regelbruch markiert', f.ruleId ? 'ok' : 'warn');
+      render();
+    }, () => {});
+  };
+}
+
+// ---------- Dividende ----------
+
+function openDividendForm(depotId = null, symbol = null) {
+  const d = store.data;
+  const dId0 = depotId || d.depot.depots[0].id;
+  const symOptions = (dId) =>
+    `<option value="">(ohne Titel)</option>` +
+    d.depot.positions
+      .filter((p) => p.depotId === dId)
+      .map((p) => p.symbol)
+      .sort()
+      .map((x) => `<option ${x === symbol ? 'selected' : ''}>${esc(x)}</option>`)
+      .join('');
+  const dlg = modal(`
+    <h2>Dividende erfassen</h2>
+    <form class="form">
+      <div class="grid2">
+        <label>Depot<select name="depotId">${d.depot.depots.map((x) => `<option value="${esc(x.id)}" ${x.id === dId0 ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+        <label>Titel<select name="symbol">${symOptions(dId0)}</select></label>
+      </div>
+      <div class="grid2">
+        <label>Gutgeschrieben CHF (netto) *<input name="netChf" type="number" step="any" min="0" required placeholder="Betrag laut Bankbeleg"></label>
+        <label>Quellensteuer CHF<input name="withholdingChf" type="number" step="any" min="0" placeholder="optional"></label>
+      </div>
+      <label>Datum<input name="date" type="date" value="${todayIso()}"></label>
+      <label>Notiz<input name="note" placeholder="optional, z.B. Schlussdividende 2026"></label>
+      <p class="muted small dvhint"></p>
+      <p><button class="btn primary">Speichern</button></p>
+    </form>`);
+  const form = dlg.querySelector('form');
+  const hint = () => {
+    const dp = d.depot.depots.find((x) => x.id === form.elements.depotId.value);
+    form.querySelector('.dvhint').textContent =
+      dp?.cashChf != null
+        ? `Der Betrag zählt zum Barbestand (heute CHF ${chf(dp.cashChf)}) und zu den Dividenden zum Reinvestieren (heute CHF ${chf(dp.dividendPoolChf || 0)}).`
+        : `Für dieses Depot ist kein Barbestand erfasst. Der Betrag zählt zu den Dividenden zum Reinvestieren (heute CHF ${chf(dp?.dividendPoolChf || 0)}).`;
+  };
+  form.elements.depotId.onchange = () => {
+    form.elements.symbol.innerHTML = symOptions(form.elements.depotId.value);
+    hint();
+  };
+  hint();
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const f = formData(form);
+    const net = Number(f.netChf);
+    if (!(net > 0)) return toast('Bitte den gutgeschriebenen Betrag in CHF angeben.', 'err');
+    busy(form.querySelector('.primary'), () =>
+      store.mutate((data) => {
+        const { depot, cashAfter, poolAfter } = applyDividend(data.depot, { depotId: f.depotId, netChf: net });
+        data.depot = { ...depot, updatedAt: new Date().toISOString() };
+        data.journal.entries.push({
+          id: newId('v'),
+          kind: 'dividend',
+          date: f.date || todayIso(),
+          at: new Date().toISOString(),
+          depotId: f.depotId,
+          symbol: f.symbol || null,
+          netChf: Math.round(net * 100) / 100,
+          withholdingChf: f.withholdingChf === '' ? null : Number(f.withholdingChf),
+          note: f.note || '',
+          ...(cashAfter != null ? { cashAfterChf: cashAfter } : {}),
+          poolAfterChf: poolAfter,
+        });
+      }, `Dividende ${f.symbol || ''} CHF ${net}`.replace('  ', ' ')),
+    ).then(() => {
+      dlg.close();
+      toast('Dividende gespeichert', 'ok');
       render();
     }, () => {});
   };
@@ -685,7 +769,7 @@ function viewDepots() {
       <h2>${title}</h2>
       ${help ? `<p class="muted small">${help}</p>` : ''}
       <div class="tablewrap"><table class="grid">
-        <thead><tr><th>${by === 'depot' ? 'Depot' : by === 'bank' ? 'Bank' : 'Zweck / Strategie'}</th>${by === 'depot' ? '<th>Bank</th><th>Zweck</th><th title="Bezug für G/V und Regeln">Basis</th>' : '<th class="r">Depots</th>'}<th class="r">Titel</th><th class="r" title="Freier Investitionsbetrag">Frei CHF</th><th class="r">Wert CHF</th><th class="r">Anteil</th><th class="r">G/V CHF</th><th class="r">G/V %</th><th></th></tr></thead>
+        <thead><tr><th>${by === 'depot' ? 'Depot' : by === 'bank' ? 'Bank' : 'Zweck / Strategie'}</th>${by === 'depot' ? '<th>Bank</th><th>Zweck</th><th title="Bezug für G/V und Regeln">Basis</th>' : '<th class="r">Depots</th>'}<th class="r">Titel</th><th class="r" title="Barbestand bzw. freier Investitionsbetrag">Bar CHF</th><th class="r" title="Dividenden netto im laufenden Jahr; darunter: noch nicht reinvestiert">Dividenden ${todayIso().slice(0, 4)}</th><th class="r">Wert CHF</th><th class="r">Anteil</th><th class="r">G/V CHF</th><th class="r">G/V %</th><th></th></tr></thead>
         <tbody>${rows
           .map((g) => {
             const dp = by === 'depot' ? d.depot.depots.find((x) => x.id === g.key) : null;
@@ -695,6 +779,7 @@ function viewDepots() {
               ${by === 'depot' ? `<td>${esc(dp.bank || '–')}</td><td>${esc(dp.purpose || '–')}</td><td>${BASIS_LABEL[dp.basis] || 'Startkurs'}</td>` : `<td class="r">${g.depots.length}</td>`}
               <td class="r">${g.positions}</td>
               <td class="r ${g.cashChf < 0 ? 'neg' : ''}">${g.cashChf != null ? chf(g.cashChf) : '–'}</td>
+              <td class="r">${chf(dividendStats(d.journal, { depotIds: g.depots, today: todayIso() }).yearChf)}${g.dividendPoolChf > 0 ? `<br><small class="muted">zum Reinvestieren ${chf(g.dividendPoolChf)}</small>` : ''}</td>
               <td class="r">${chf(g.valueChf)}</td>
               <td class="r">${pct(g.sharePct, false)}</td>
               <td class="r ${cls(g.pnlChf)}">${chf(g.pnlChf)}</td>
@@ -740,8 +825,11 @@ function openDepot(id) {
       <datalist id="banklist">${banks.map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
       <datalist id="purposelist">${purposes.map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
       <label>Notiz<input name="note" value="${esc(dp?.note || '')}"></label>
-      <label>Freier Investitionsbetrag CHF<input name="cashChf" type="number" step="any" value="${dp?.cashChf ?? ''}" placeholder="leer = nicht erfasst"></label>
-      <p class="muted small">Käufe in diesem Depot ziehen den Betrag ab, Verkäufe zählen ihn dazu. Er zählt zum Depotwert für das Gewicht pro Titel, und Kauf-/Nachkaufsignale zeigen, ob er reicht.</p>
+      <div class="grid2">
+        <label>Barbestand (frei investierbar) CHF<input name="cashChf" type="number" step="any" value="${dp?.cashChf ?? ''}" placeholder="leer = nicht erfasst"></label>
+        <label>Dividenden zum Reinvestieren CHF<input name="dividendPoolChf" type="number" step="any" min="0" value="${dp ? dp.dividendPoolChf || 0 : 0}"></label>
+      </div>
+      <p class="muted small">Käufe ziehen den Barbestand ab, Verkäufe und Dividenden zählen ihn dazu. Er zählt zum Depotwert für das Gewicht pro Titel, und Kauf-/Nachkaufsignale zeigen, ob er reicht. Dividenden zum Reinvestieren: erfasste Dividenden, die noch nicht wieder angelegt sind. Ein Kauf in diesem Depot baut sie ab. Hier lässt sich der Wert von Hand korrigieren.</p>
       <label>Basis für G/V und Regeln<select name="basis">
         <option value="start" ${dp?.basis !== 'cost' ? 'selected' : ''}>Startkurs (Neustart ab Stichtag)</option>
         <option value="cost" ${dp?.basis === 'cost' ? 'selected' : ''}>Einstand (wo bekannt, sonst Startkurs)</option>
@@ -757,7 +845,7 @@ function openDepot(id) {
   form.onsubmit = (e) => {
     e.preventDefault();
     const f = formData(form);
-    const item = { id: dp?.id || newId('d'), name: f.name.trim() || dp?.name || f.bank.trim() || `Depot ${d.depot.depots.length + 1}`, bank: f.bank, purpose: f.purpose, note: f.note, basis: f.basis === 'cost' ? 'cost' : 'start', cashChf: f.cashChf === '' ? null : Number(f.cashChf) };
+    const item = { id: dp?.id || newId('d'), name: f.name.trim() || dp?.name || f.bank.trim() || `Depot ${d.depot.depots.length + 1}`, bank: f.bank, purpose: f.purpose, note: f.note, basis: f.basis === 'cost' ? 'cost' : 'start', cashChf: f.cashChf === '' ? null : Number(f.cashChf), dividendPoolChf: Math.max(Number(f.dividendPoolChf) || 0, 0) };
     busy(form.querySelector('.primary'), () =>
       store.mutate((data) => {
         if (data.depot.depots.some((x) => x.id !== item.id && x.name.toLowerCase() === item.name.toLowerCase())) throw new Error('Es gibt schon ein Depot mit diesem Namen.');
@@ -765,7 +853,7 @@ function openDepot(id) {
         if (i >= 0) data.depot.depots[i] = { ...data.depot.depots[i], ...item };
         else data.depot.depots.push(item);
         data.depot.updatedAt = new Date().toISOString();
-        data.journal.entries.push({ id: newId('j'), kind: 'depot_change', date: todayIso(), at: new Date().toISOString(), action: i >= 0 ? 'geändert' : 'neu', depotId: item.id, summary: [item.name, item.bank, item.purpose, `Basis ${BASIS_LABEL[item.basis]}`, item.cashChf != null ? `frei CHF ${chf(item.cashChf)}` : ''].filter(Boolean).join(' · ') });
+        data.journal.entries.push({ id: newId('j'), kind: 'depot_change', date: todayIso(), at: new Date().toISOString(), action: i >= 0 ? 'geändert' : 'neu', depotId: item.id, summary: [item.name, item.bank, item.purpose, `Basis ${BASIS_LABEL[item.basis]}`, item.cashChf != null ? `Barbestand CHF ${chf(item.cashChf)}` : '', item.dividendPoolChf ? `Dividenden zum Reinvestieren CHF ${chf(item.dividendPoolChf)}` : ''].filter(Boolean).join(' · ') });
       }, `Depot ${dp ? 'geändert' : 'neu'}: ${item.name}`),
     ).then(() => {
       dlg.close();
@@ -1073,11 +1161,11 @@ function viewJournal() {
   const entries = [...d.journal.entries].sort((a, b) => (b.at || b.date).localeCompare(a.at || a.date));
   const filter = sessionStorage.getItem('journalFilter') || 'all';
   const shown = entries.filter((e) => filter === 'all' || e.kind === filter);
-  const label = { trade: 'Trade', rule_change: 'Regel', correction: 'Korrektur', depot_change: 'Depot', note: 'Notiz' };
+  const label = { trade: 'Trade', dividend: 'Dividende', rule_change: 'Regel', correction: 'Korrektur', depot_change: 'Depot', note: 'Notiz' };
   main.innerHTML = `
     <section class="card">
-      <div class="row-between"><h2>Journal</h2><button class="btn primary small" id="trade">Trade erfassen</button></div>
-      <div class="filters">${[['all', 'Alle'], ['trade', 'Trades'], ['rule_change', 'Regeländerungen'], ['correction', 'Korrekturen']].map(([k, l]) => `<button class="btn small ${filter === k ? 'primary' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+      <div class="row-between"><h2>Journal</h2><div><button class="btn small" id="div">Dividende erfassen</button> <button class="btn primary small" id="trade">Trade erfassen</button></div></div>
+      <div class="filters">${[['all', 'Alle'], ['trade', 'Trades'], ['dividend', 'Dividenden'], ['rule_change', 'Regeländerungen'], ['correction', 'Korrekturen']].map(([k, l]) => `<button class="btn small ${filter === k ? 'primary' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
       ${
         shown.length
           ? `<ul class="journal">${shown
@@ -1085,9 +1173,11 @@ function viewJournal() {
                 let body = '';
                 if (e.kind === 'trade')
                   body = `<strong>${e.side === 'buy' ? 'Kauf' : 'Verkauf'} ${num(e.shares, e.shares % 1 ? 4 : 0)} ${esc(e.symbol)}</strong> zu ${num(e.price)} ${esc(e.currency)} · CHF ${chf(e.amountChf)}
-                  ${typeof e.realizedChf === 'number' ? ` · realisiert <span class="${cls(e.realizedChf)}">CHF ${chf(e.realizedChf)}</span>${e.realizedBasis === 'start' ? ' <small class="muted">(ab Startkurs)</small>' : ''}` : ''}${typeof e.cashAfterChf === 'number' ? ` <small class="muted">· frei danach CHF ${chf(e.cashAfterChf)}</small>` : ''}
+                  ${typeof e.realizedChf === 'number' ? ` · realisiert <span class="${cls(e.realizedChf)}">CHF ${chf(e.realizedChf)}</span>${e.realizedBasis === 'start' ? ' <small class="muted">(ab Startkurs)</small>' : ''}` : ''}${typeof e.cashAfterChf === 'number' ? ` <small class="muted">· Barbestand danach CHF ${chf(e.cashAfterChf)}</small>` : ''}${typeof e.reinvestedChf === 'number' ? ` <small class="muted">· davon Dividenden reinvestiert CHF ${chf(e.reinvestedChf)}</small>` : ''}
                   ${e.ruleBreak ? ' <span class="chip st-triggered">Regelbruch</span>' : ` <span class="chip st-none">Regel: ${esc(e.ruleText || '')}</span>`}${e.checklistMissing?.length ? ` <span class="chip warn">Checkliste unvollständig</span>` : ''}
                   <br><small class="muted">These gültig: ${esc(e.checklist?.thesisValid || '–')} · Ausstieg: ${esc(e.checklist?.exitPlan || '–')} · Stimmung: ${esc(e.checklist?.mood || '–')} · Grund: ${esc(e.checklist?.reason || '–')}</small>`;
+                else if (e.kind === 'dividend')
+                  body = `<strong>Dividende${e.symbol ? ` ${esc(e.symbol)}` : ''}</strong> CHF ${chf(e.netChf, 2)} netto${typeof e.withholdingChf === 'number' && e.withholdingChf ? ` <small class="muted">(Quellensteuer CHF ${chf(e.withholdingChf, 2)})</small>` : ''}${typeof e.cashAfterChf === 'number' ? ` <small class="muted">· Barbestand danach CHF ${chf(e.cashAfterChf)}</small>` : ''}${e.note ? `<br><small class="muted">${esc(e.note)}</small>` : ''}`;
                 else if (e.kind === 'depot_change') body = `Depot ${esc(e.action)}: <strong>${esc(e.summary)}</strong>`;
                 else if (e.kind === 'rule_change') body = `Regel ${esc(e.action)}: ${esc(e.summary)}`;
                 else if (e.kind === 'correction') body = `Korrektur <strong>${esc(e.symbol)}</strong>: ${esc(e.reason)}${e.after ? ` · neu ${e.after.shares == null ? '? ' : num(e.after.shares, 0)} Stück, Einstand ${num(e.after.costPrice)}` : ' · Position entfernt'}`;
@@ -1100,6 +1190,7 @@ function viewJournal() {
       }
     </section>`;
   document.getElementById('trade').onclick = () => openTradeForm(null);
+  document.getElementById('div').onclick = () => openDividendForm(null);
   main.querySelectorAll('[data-f]').forEach(
     (b) =>
       (b.onclick = () => {
