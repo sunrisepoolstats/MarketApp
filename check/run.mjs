@@ -11,6 +11,10 @@
 //   APP_URL       Link, der in der Meldung geöffnet wird
 //   PRICE_SOURCE  yahoo (Standard) oder fixture (Tests, mit FIXTURE_FILE)
 //   RUN_DATE      Stichtag YYYY-MM-DD (nur für Tests)
+//   NOTIFY_NOW    1 = Meldung sofort senden (manueller Lauf). Sonst kommt sie um 12:00 Uhr Zürich:
+//                 Läufe in der Nacht planen sie bei ntfy für den Mittag ein, verspätete Läufe
+//                 zwischen 12 und 22 Uhr senden sofort.
+//   NOW           Zeitpunkt ISO (nur für Tests)
 
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -159,7 +163,11 @@ export async function main() {
   if (lines.length) message = { title: `MarketApp: ${lines.length === 1 ? '1 Regel' : `${lines.length} Regeln`} ausgelöst`, body: lines.join('\n') + (daily ? `\n\n${daily}` : ''), tags: 'chart_with_upwards_trend' };
   else if (failedAll) message = { title: 'MarketApp: Prüflauf ohne Kurse', body: 'Die Kurse konnten heute nicht geladen werden. Details im Daten-Repository unter Actions.', tags: 'warning' };
   else if (daily) message = { title: `MarketApp: Tagesbericht ${today.split('-').reverse().join('.')}`, body: daily, tags: 'memo' };
-  if (message) await notify(message);
+  if (message) {
+    const now = process.env.NOW ? new Date(process.env.NOW) : new Date();
+    message.at = process.env.NOTIFY_NOW === '1' ? null : deliveryTime(now);
+    await notify(message);
+  }
   return { signals, prices, message };
 }
 
@@ -185,10 +193,42 @@ export function dailyReport({ depot, quotes, fx, result, triggered, problems, in
   return lines.join('\n');
 }
 
-async function notify({ title, body, tags }) {
+const ZURICH = 'Europe/Zurich';
+
+/** Datum und Stunde in Zürich: { date: 'YYYY-MM-DD', hour, minute } */
+export function zurichParts(d) {
+  const f = new Intl.DateTimeFormat('en-CA', { timeZone: ZURICH, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const o = Object.fromEntries(f.formatToParts(d).map((x) => [x.type, x.value]));
+  return { date: `${o.year}-${o.month}-${o.day}`, hour: Number(o.hour), minute: Number(o.minute) };
+}
+
+/** 12:00 Uhr Zürich am Datum (YYYY-MM-DD) als Date, Winter- und Sommerzeit berücksichtigt. */
+export function zurichNoon(date) {
+  for (const utcHour of [11, 10]) {
+    const d = new Date(`${date}T${String(utcHour).padStart(2, '0')}:00:00Z`);
+    if (zurichParts(d).hour === 12) return d;
+  }
+  throw new Error(`Kein 12-Uhr-Zeitpunkt für ${date}`);
+}
+
+/**
+ * Wann soll die Meldung ankommen? null = sofort.
+ * Vor 12 Uhr: heute 12 Uhr. 12 bis 22 Uhr (verspäteter Lauf): sofort. Ab 22 Uhr: morgen 12 Uhr.
+ */
+export function deliveryTime(now) {
+  const z = zurichParts(now);
+  if (z.hour < 12) return zurichNoon(z.date);
+  if (z.hour < 22) return null;
+  const next = new Date(`${z.date}T12:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return zurichNoon(next.toISOString().slice(0, 10));
+}
+
+async function notify({ title, body, tags, at }) {
   const topic = process.env.NTFY_TOPIC;
+  const when = at ? `geplant für ${zurichParts(at).date} 12:00 Uhr Zürich` : 'sofort';
   if (DRY || !topic) {
-    console.log(`(Keine Push-Meldung gesendet${DRY ? ', Testlauf' : ', NTFY_TOPIC fehlt'}) ${title}\n${body}`);
+    console.log(`(Keine Push-Meldung gesendet${DRY ? ', Testlauf' : ', NTFY_TOPIC fehlt'}; ${when}) ${title}\n${body}`);
     return;
   }
   const server = (process.env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/$/, '');
@@ -196,8 +236,16 @@ async function notify({ title, body, tags }) {
   if (process.env.APP_URL) headers.Click = process.env.APP_URL;
   // Header müssen ASCII sein; ntfy akzeptiert RFC-2047-kodierte Titel.
   headers.Title = `=?UTF-8?B?${Buffer.from(title).toString('base64')}?=`;
-  const res = await fetch(`${server}/${encodeURIComponent(topic)}`, { method: 'POST', headers, body });
-  if (!res.ok) console.log(`Push fehlgeschlagen: HTTP ${res.status}`);
+  // Geplante Meldung: ntfy stellt sie zur angegebenen Zeit zu. Gleiche Sequenz-Id pro Mittag,
+  // damit ein zweiter Lauf (Reserve) die Meldung ersetzt statt verdoppelt.
+  let url = `${server}/${encodeURIComponent(topic)}`;
+  if (at) {
+    headers.At = String(Math.floor(at.getTime() / 1000));
+    url += `/marketapp-${zurichParts(at).date}`;
+  }
+  const res = await fetch(url, { method: 'POST', headers, body });
+  if (!res.ok) console.log(`Push fehlgeschlagen: HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 200)}`);
+  else console.log(`Push ${when} an ntfy übergeben.`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

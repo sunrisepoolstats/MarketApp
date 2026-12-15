@@ -38,7 +38,7 @@ Wer den Kanalnamen kennt, könnte die Meldungen mitlesen. Deshalb ist er lang un
 
 ## 3. Ersten Prüflauf starten
 
-Der Prüflauf läuft automatisch Montag bis Freitag um 23:30 Uhr (Winterzeit; im Sommer 00:30 Uhr), nach Börsenschluss in New York. Den ersten Lauf startest du von Hand:
+Der Prüflauf läuft automatisch Montag bis Freitag um 23:30 Uhr (Winterzeit; im Sommer 00:30 Uhr), nach Börsenschluss in New York. Die Push-Meldung dazu kommt am nächsten Tag um 12:00 Uhr (ein Lauf, den du von Hand startest, meldet sich sofort). Den ersten Lauf startest du von Hand:
 
 1. Öffne <https://github.com/sunrisepoolstats/marketapp-data/actions>.
 2. Links **Täglicher Prüflauf** wählen, rechts **Run workflow** und nochmals **Run workflow** klicken.
