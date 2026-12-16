@@ -79,3 +79,10 @@ test('Dividenden- und Trendregeln gelten auch für Watchlist-Titel', () => {
   assert.ok(s.some((x) => x.ruleType === 'dividend_cut' && x.state === 'triggered'));
   assert.ok(s.some((x) => x.ruleType === 'dividend_yield_buy' && x.state === 'near'), 'nach Kürzung kein Kauf');
 });
+
+test('Zahlungen pro Jahr aus dem Abstand: Quartalszahler mit 9 Zahlungen in 2 Jahren', () => {
+  const pays = ['2024-12-10', '2025-03-10', '2025-06-10', '2025-09-10', '2025-12-10', '2026-03-10', '2026-06-10', '2026-09-10', '2026-12-10'].map((date) => ({ date, amount: 0.5 }));
+  const d = dividendIndicators(S.map((p, i) => ({ ...p, date: new Date(Date.UTC(2021, 11, 16) + i * 86400000).toISOString().slice(0, 10) })), pays);
+  assert.equal(d.divPerYear, 4);
+  assert.equal(d.divAnnual, 2);
+});
