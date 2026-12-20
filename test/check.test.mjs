@@ -161,3 +161,19 @@ test('Gesperrte Kaufsignale werden trotzdem gemeldet (mit Grund, ohne Beträge)'
   assert.match(out, /Neu: UPX: Nachkauf – Kurs unter Basis \(Stufen\) \(gesperrt: Gewicht bereits/);
   assert.doesNotMatch(out, /CHF \d/);
 });
+
+test('Kaufbudget: Warteliste im Push nur als Anzahl, nur einmal gemeldet', () => {
+  const { dir, fixture } = setup();
+  writeFileSync(join(dir, 'rules.json'), JSON.stringify({ rules: [
+    { id: 'r1', type: 'below_cost_steps', enabled: true, scope: { all: true }, params: { steps: [10, 20], tranche: 500, trancheUnit: 'chf' } },
+    { id: 'rb', type: 'buy_budget', enabled: true, scope: { all: true }, params: { count: 1 } },
+  ] }));
+  const out = run(dir, fixture, '2026-12-14');
+  const neu = out.split('\n').filter((l) => l.startsWith('Neu:'));
+  assert.equal(neu.filter((l) => /Nachkauf/.test(l)).length, 1, 'nur ein Nachkauf voll gemeldet');
+  assert.ok(neu.some((l) => /^Neu: \+\d+ weitere? Kaufsignale? auf der Warteliste/.test(l)), out);
+  const signals = JSON.parse(readFileSync(join(dir, 'signals.json'), 'utf8'));
+  assert.ok(signals.items.some((i) => i.signals.some((s) => s.state === 'queued')));
+  const out2 = run(dir, fixture, '2026-12-15');
+  assert.doesNotMatch(out2, /^Neu:/m, 'Warteliste nicht jeden Tag neu melden');
+});

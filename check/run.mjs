@@ -134,9 +134,12 @@ export async function main() {
   // Kaufsignale werden immer gemeldet, auch wenn Budget, Reserve oder Gewicht sie sperren (mit Grund).
   const triggered = result.items.flatMap((it) => it.signals.filter((s) => s.state === 'triggered' && (!s.blockedBy || s.action === 'kauf' || s.action === 'nachkauf')).map((s) => ({ ...s, symbol: it.symbol, depotName: it.depotName })));
   const multi = depot.depots.length > 1;
+  // Kaufsignale auf der Warteliste (Kaufbudget) erscheinen im Push nur als Anzahl
+  const queued = result.items.flatMap((it) => it.signals.filter((s) => s.state === 'queued'));
   const prevKeys = new Set(state.lastTriggered || []);
   const fresh = triggered.filter((s) => !prevKeys.has(s.key));
-  newState.lastTriggered = triggered.map((s) => s.key);
+  const freshQueued = queued.filter((s) => !prevKeys.has(`${s.key}#q`));
+  newState.lastTriggered = [...triggered.map((s) => s.key), ...queued.map((s) => `${s.key}#q`)];
   newState.lastRun = prices.asOf;
 
   const signals = {
@@ -157,11 +160,13 @@ export async function main() {
   const lines = fresh.map((s) => `${s.symbol}${multi && s.depotName ? ` (${s.depotName})` : ''}: ${ACTION_LABELS[s.action] || s.action} – ${s.ruleType === 'watchlist_entry' ? 'Einstiegsmarke Watchlist' : RULE_TYPES[s.ruleType]?.label || s.ruleType}${s.blockedBy ? ` (gesperrt: ${noAmounts(s.blockedBy)})` : ''}`);
   console.log(`Prüflauf ${today}: ${instruments.size} Titel, ${triggered.length} Regeln ausgelöst, davon ${fresh.length} neu.`);
   for (const p of problems) console.log(`Hinweis: ${p}`);
+  if (freshQueued.length) lines.push(`+${freshQueued.length} ${freshQueued.length === 1 ? 'weiteres Kaufsignal' : 'weitere Kaufsignale'} auf der Warteliste (Kaufbudget, Details in der App)`);
   for (const l of lines) console.log(`Neu: ${l}`);
 
   let message = null;
-  const daily = rules.notify?.dailyReport ? dailyReport({ depot, quotes, fx, result, triggered, problems, instruments }) : null;
-  if (lines.length) message = { title: `MarketApp: ${lines.length === 1 ? '1 Regel' : `${lines.length} Regeln`} ausgelöst`, body: lines.join('\n') + (daily ? `\n\n${daily}` : ''), tags: 'chart_with_upwards_trend' };
+  const daily = rules.notify?.dailyReport ? dailyReport({ depot, quotes, fx, result, triggered, queued, problems, instruments }) : null;
+  if (fresh.length) message = { title: `MarketApp: ${fresh.length === 1 ? '1 Regel' : `${fresh.length} Regeln`} ausgelöst`, body: lines.join('\n') + (daily ? `\n\n${daily}` : ''), tags: 'chart_with_upwards_trend' };
+  else if (lines.length) message = { title: `MarketApp: ${freshQueued.length === 1 ? '1 Kaufsignal' : `${freshQueued.length} Kaufsignale`} auf der Warteliste`, body: lines.join('\n') + (daily ? `\n\n${daily}` : ''), tags: 'hourglass' };
   else if (failedAll) message = { title: 'MarketApp: Prüflauf ohne Kurse', body: 'Die Kurse konnten heute nicht geladen werden. Details im Daten-Repository unter Actions.', tags: 'warning' };
   else if (daily) message = { title: `MarketApp: Tagesbericht ${today.split('-').reverse().join('.')}`, body: daily, tags: 'memo' };
   if (message) {
@@ -178,8 +183,8 @@ export function noAmounts(t) {
 }
 
 /** Kurzer Tagesbericht ohne Beträge: Titel, Signale, Tagesveränderung in %. */
-export function dailyReport({ depot, quotes, fx, result, triggered, problems, instruments }) {
-  const near = result.items.filter((i) => i.status === 'watch').length;
+export function dailyReport({ depot, quotes, fx, result, triggered, queued = [], problems, instruments }) {
+  const near = result.items.filter((i) => i.status === 'watch' && i.signals.some((s) => s.state === 'near')).length;
   // Tagesveränderung des Depots in % (Wert heute gegen Wert zum Vortagesschluss, in CHF zum heutigen Kurs)
   let now = 0;
   let prev = 0;
@@ -194,6 +199,7 @@ export function dailyReport({ depot, quotes, fx, result, triggered, problems, in
   const chg = prev > 0 ? ((now / prev - 1) * 100).toFixed(1) : null;
   lines.push(`${instruments.size} Titel geprüft${chg != null ? `, Depot heute ${chg > 0 ? '+' : ''}${chg} %` : ''}.`);
   lines.push(triggered.length ? `${triggered.length} ${triggered.length === 1 ? 'Regel ausgelöst' : 'Regeln ausgelöst'} (Details in der App).` : 'Keine Regel ausgelöst. Nichts tun.');
+  if (queued.length) lines.push(`${queued.length} ${queued.length === 1 ? 'Kaufsignal' : 'Kaufsignale'} auf der Warteliste.`);
   if (near) lines.push(`${near} ${near === 1 ? 'Titel' : 'Titel'} in der Nähe einer Schwelle.`);
   if (problems.length) lines.push(`${problems.length} ${problems.length === 1 ? 'Hinweis' : 'Hinweise'} zu Kursen (siehe App).`);
   return lines.join('\n');
