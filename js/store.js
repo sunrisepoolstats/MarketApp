@@ -10,6 +10,7 @@ const FILES = {
   signals: ['signals.json', null],
   prices: ['prices/latest.json', { quotes: {}, fx: {} }],
   state: ['state.json', { highSinceBuy: {} }],
+  research: ['research/analysts.json', { items: {} }],
 };
 const EDITABLE = ['depot', 'watchlist', 'rules', 'journal'];
 

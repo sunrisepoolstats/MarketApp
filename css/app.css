@@ -139,3 +139,11 @@ sup a { text-decoration: none; }
 .okscan { color: var(--pos); font-weight: 600; }
 [hidden] { display: none !important; }
 #reload { margin-left: auto; }
+
+/* Rangliste */
+.rbar { display: inline-block; width: 70px; height: 8px; border-radius: 4px; background: var(--none-bg); vertical-align: middle; overflow: hidden; }
+.rbar > span { display: block; height: 100%; background: var(--accent, #1f6f9f); }
+.sliders { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px 20px; }
+.slider { display: flex; flex-direction: column; gap: 4px; }
+.slider input[type=range] { width: 100%; }
+table.rank td { vertical-align: top; }

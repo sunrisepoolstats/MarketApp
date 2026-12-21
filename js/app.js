@@ -5,11 +5,13 @@ import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filt
 import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps, appliesTo, applySnoozes } from './engine/rules.js';
 import { viewChat, viewChatSettings, loadClaudeSettings, saveClaudeSettings, startPositionChat, thesisCheckPrompt, THESIS_VERDICTS } from './chat.js';
 import { showTransfer, scanTransfer } from './transfer.js';
+import { rank, weightsOf, RANK_FACTORS, DEFAULT_WEIGHTS } from './engine/ranking.js';
 
 const main = document.getElementById('main');
 const ROUTES = {
   '': viewOverview,
   watchlist: viewWatchlist,
+  rangliste: viewRanking,
   depots: viewDepots,
   regeln: viewRules,
   chat: () => viewChat(main, { openRule, logRuleChange, render, openCorrection, saveCorrection, scan: () => scanTransfer(applyTransfer) }),
@@ -1107,6 +1109,119 @@ function openWatch(symbol) {
         dlg.close();
         render();
       }, () => {});
+}
+
+// ---------- Rangliste ----------
+
+let rankDraft = null; // Gewichte, die gerade mit den Reglern verschoben, aber noch nicht gespeichert sind
+
+function viewRanking() {
+  const d = store.data;
+  const saved = weightsOf(d.rules);
+  const w = rankDraft || saved;
+  const view = getView();
+  const res = d.research || {};
+  main.innerHTML = `
+    ${multiDepot() ? `<section class="viewbar"><label>Ansicht <select id="view">${viewOptions(view)}</select></label></section>` : ''}
+    <section class="card">
+      <h2>Gewichtung</h2>
+      <p class="muted small">Wie stark jeder Faktor zählt. Die Listen unten rechnen beim Verschieben sofort neu; gilt erst nach «Speichern» (wird im Journal festgehalten).</p>
+      <div class="sliders">${Object.entries(RANK_FACTORS)
+        .map(([k, f]) => `<label class="slider"><span class="row-between"><strong>${esc(f.label)}</strong><output id="o_${k}">${w[k]}</output></span>
+          <input type="range" min="0" max="50" step="5" value="${w[k]}" data-w="${k}">
+          <small class="muted">${esc(f.help)}</small></label>`)
+        .join('')}</div>
+      <p class="row-between"><button class="btn small" id="rreset">Standard (30/30/20/20)</button>
+        <span><span class="muted small" id="rstate"></span> <button class="btn small" id="rundo">Verwerfen</button> <button class="btn primary small" id="rsave">Speichern</button></span></p>
+    </section>
+    <div id="rlists"></div>
+    <p class="muted small">Analysten und News: ${res.updatedAt ? `Websuche vom ${date(res.updatedAt)}${res.costUsd != null ? ` (geschätzte Kosten USD ${Number(res.costUsd).toFixed(2)})` : ''}${res.errors?.length ? `, ${res.errors.length} Fehler` : ''}` : 'noch keine Websuche. Sie läuft einmal pro Woche mit dem täglichen Prüflauf, sobald dein Claude-Schlüssel als Secret ANTHROPIC_API_KEY im Daten-Repository hinterlegt ist (Anleitung, Schritt 9).'}</p>`;
+  drawRankLists();
+
+  main.querySelectorAll('[data-w]').forEach(
+    (inp) =>
+      (inp.oninput = () => {
+        rankDraft = { ...(rankDraft || weightsOf(store.data.rules)), [inp.dataset.w]: Number(inp.value) };
+        document.getElementById(`o_${inp.dataset.w}`).textContent = inp.value;
+        drawRankLists();
+      }),
+  );
+  const viewSel = document.getElementById('view');
+  if (viewSel)
+    viewSel.onchange = () => {
+      setView(JSON.parse(viewSel.value));
+      drawRankLists();
+    };
+  document.getElementById('rreset').onclick = () => {
+    rankDraft = { ...DEFAULT_WEIGHTS };
+    viewRanking();
+  };
+  document.getElementById('rundo').onclick = () => {
+    rankDraft = null;
+    viewRanking();
+  };
+  const save = document.getElementById('rsave');
+  save.onclick = () => {
+    const nw = { ...(rankDraft || weightsOf(store.data.rules)) };
+    busy(save, () =>
+      store.mutate((data) => {
+        const before = weightsOf(data.rules);
+        data.rules.ranking = { ...(data.rules.ranking || {}), weights: nw };
+        const fmt = (x) => Object.keys(DEFAULT_WEIGHTS).map((k) => `${RANK_FACTORS[k].label} ${x[k]}`).join(', ');
+        data.journal.entries.push({ id: newId('j'), kind: 'rule_change', date: todayIso(), at: new Date().toISOString(), action: 'geändert', ruleId: 'ranking', summary: `Rangliste-Gewichte: ${fmt(nw)} (vorher ${fmt(before)})`, before: { weights: before }, after: { weights: nw } });
+      }, 'Rangliste: Gewichte'),
+    ).then(() => {
+      rankDraft = null;
+      toast('Gewichte gespeichert');
+      viewRanking();
+    }, () => {});
+  };
+}
+
+function drawRankLists() {
+  const d = store.data;
+  const saved = weightsOf(d.rules);
+  const w = rankDraft || saved;
+  const changed = JSON.stringify(w) !== JSON.stringify(saved);
+  document.getElementById('rstate').textContent = changed ? 'nicht gespeichert' : '';
+  document.getElementById('rundo').hidden = !changed;
+  document.getElementById('rsave').disabled = !changed;
+  document.getElementById('rreset').disabled = JSON.stringify(w) === JSON.stringify(DEFAULT_WEIGHTS);
+  const view = getView();
+  const inView = (x) => view.by === 'all' || (view.by === 'depot' ? x.depotId === view.value : (depots().find((y) => y.id === x.depotId)?.[view.by] || '') === view.value);
+  const r = rank({ depot: d.depot, watchlist: d.watchlist, rules: d.rules, prices: d.prices, signals: d.signals, journal: d.journal, research: d.research, state: d.state, today: todayIso(), weights: w });
+  const bar = (v) => `<span class="rbar" title="${Math.round(v * 100)} %"><span style="width:${Math.round(v * 100)}%"></span></span>`;
+  const anCell = (x) => (x.analyst ? `<span title="${esc([x.analyst.analysts, x.analyst.news].filter(Boolean).join(' · '))}${x.analyst.stale ? ' (veraltet)' : ''}">${x.analyst.score > 0 ? '+' : ''}${x.analyst.score}${x.analyst.stale ? ' <small class="muted">alt</small>' : ''}</span>` : '<span class="muted">–</span>');
+  const table = (list, kind) =>
+    list.length
+      ? `<div class="tablewrap"><table class="grid rank"><thead><tr><th>#</th><th>Titel</th>${multiDepot() ? '<th>Depot</th>' : ''}<th class="r">Punkte</th><th>${esc(RANK_FACTORS.room.label)}</th><th>${esc(RANK_FACTORS.price.label)}</th><th class="r">Analysten</th><th>These</th><th>Hinweise</th></tr></thead><tbody>
+        ${list
+          .map(
+            (x, i) => `<tr>
+              <td>${i + 1}</td>
+              <td><strong>${esc(x.symbol)}</strong>${x.kind === 'watch' ? ' <span class="chip">Watchlist</span>' : ''}${x.signal ? ` <span class="chip ${x.signal.state === 'triggered' && !x.signal.blockedBy ? 'st-triggered' : 'st-watch'}" title="${esc(x.signal.text)}">${x.signal.state === 'queued' ? 'Warteliste' : x.signal.blockedBy ? 'gesperrt' : 'Signal'}</span>` : ''}<br><small class="muted">${esc(x.name || '')}${x.kind === 'position' ? ` · ${pct(x.weight, false)}` : ''}</small></td>
+              ${multiDepot() ? `<td><small>${esc(depotName(x.depotId))}</small></td>` : ''}
+              <td class="r"><strong>${x.total}</strong></td>
+              <td>${bar(x.parts.room)}</td><td>${bar(x.parts.price)}</td>
+              <td class="r">${anCell(x)}</td>
+              <td><small>${x.verdict ? esc(THESIS_VERDICTS[x.verdict] || x.verdict) : '<span class="muted">–</span>'}</small></td>
+              <td><small>${esc(x.notes.join(' · '))}</small>${x.analyst?.summary ? `<br><small class="muted">${esc(x.analyst.summary)}</small>` : ''}</td>
+            </tr>`,
+          )
+          .join('')}</tbody></table></div>`
+      : `<p class="muted">${kind === 'buy' ? 'Keine Kaufkandidaten in dieser Ansicht.' : 'Keine Positionen in dieser Ansicht.'}</p>`;
+
+  document.getElementById('rlists').innerHTML = `
+    <section class="card">
+      <h2>Kaufen: wer zuerst Geld bekommt</h2>
+      <p class="muted small">Positionen mit einer Kauf- oder Nachkaufregel und Watchlist-Titel mit Ziel-Depot. Die Punkte ordnen nur; ob jetzt gekauft wird, sagen weiterhin die Regeln (Markierung «Signal»).</p>
+      ${table(r.buy.filter(inView), 'buy')}
+    </section>
+    <section class="card">
+      <h2>Verkaufen: was zuerst abgegeben wird</h2>
+      <p class="muted small">Für den Fall, dass du Geld brauchst oder umbauen willst. Rohstoff-Korb: Kurs zählt nur halb, dort entscheidet der Thesen-Check.</p>
+      ${table(r.sell.filter(inView), 'sell')}
+    </section>`;
 }
 
 // ---------- Regel-Editor ----------
