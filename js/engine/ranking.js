@@ -22,7 +22,7 @@ export const RANK_FACTORS = {
   },
   analyst: {
     label: 'Analysten und News',
-    help: 'Richtung der Analysten-Einschätzungen und wichtige News der letzten Wochen, aus der wöchentlichen Websuche (−2 bis +2). Ohne aktuelle Daten neutral.',
+    help: 'Richtung der Analysten-Einschätzungen und wichtige News der letzten Wochen, aus der wöchentlichen Websuche (−2 bis +2; jeder Titel spätestens alle 4 Wochen). Ohne aktuelle Daten neutral.',
   },
   thesis: {
     label: 'These',
@@ -33,7 +33,7 @@ export const RANK_FACTORS = {
 export const DEFAULT_WEIGHTS = { room: 30, price: 30, analyst: 20, thesis: 20 };
 export const MIN_POSITION_CHF = 1500;
 const TINY_CHF = 300; // Kleinstpositionen (z.B. Reste) nicht ranken
-const ANALYST_MAX_AGE_DAYS = 21;
+const ANALYST_MAX_AGE_DAYS = 35; // Websuche frischt jeden Titel spätestens nach 4 Wochen auf
 
 const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
 const pct = (x) => `${(x * 100).toFixed(1)} %`;
