@@ -11,6 +11,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { valuate, normalizeDepot } from '../js/engine/portfolio.js';
+import { rank } from '../js/engine/ranking.js';
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 // Preise USD pro Million Tokens (Eingabe, Ausgabe) und pro Websuche, für die Kostenschätzung im Log
@@ -113,6 +114,28 @@ export function titlesFor(depot, watchlist, prices) {
   return [...out.values()];
 }
 
+/**
+ * Wählt die Titel, die diese Woche durchsucht werden (spart Kosten):
+ * die obersten `top` der Kauf- und der Verkaufsliste, Titel mit einem Kauf-/Verkaufssignal
+ * (ausgelöst, Warteliste oder nahe) und Titel, deren letzte Suche `refreshDays` oder älter ist.
+ * So hat jeder Titel spätestens nach `refreshDays` Tagen wieder frische Daten.
+ * @returns {{ symbol: string, why: string }[]}
+ */
+export function selectTitles(titles, { ranking, signals, prev, today, top = 6, refreshDays = 28 }) {
+  const why = new Map();
+  const add = (sym, w) => {
+    if (titles.some((t) => t.symbol === sym) && !why.has(sym)) why.set(sym, w);
+  };
+  for (const it of signals?.items || []) for (const s of it.signals || []) if (['triggered', 'queued', 'near'].includes(s.state) && s.action !== 'pruefen') add(it.symbol, 'Signal');
+  (ranking?.buy || []).slice(0, top).forEach((x) => add(x.symbol, 'oben in Kaufliste'));
+  (ranking?.sell || []).slice(0, top).forEach((x) => add(x.symbol, 'oben in Verkaufsliste'));
+  for (const t of titles) {
+    const asOf = prev?.items?.[t.symbol]?.asOf;
+    if (!asOf || (Date.parse(today) - Date.parse(asOf)) / 86400000 >= refreshDays - 0.5) add(t.symbol, asOf ? `letzte Suche ${asOf}` : 'noch nie gesucht');
+  }
+  return [...why].map(([symbol, w]) => ({ symbol, why: w }));
+}
+
 export function estimateUsd(model, u) {
   const [pi, po] = PRICES[model] || PRICES[DEFAULT_MODEL];
   return (u.input * pi + u.output * po) / 1e6 + u.searches * SEARCH_USD;
@@ -131,9 +154,18 @@ export async function runResearch({ dataDir, client, today = new Date().toISOStr
     log(`Websuche: letzte Suche vom ${prev.updatedAt.slice(0, 10)}, noch aktuell. Nichts zu tun.`);
     return { skipped: true };
   }
-  const [depot, watchlist, prices, rules] = await Promise.all([read('depot.json', { positions: [] }), read('watchlist.json', { items: [] }), read('prices/latest.json', { quotes: {}, fx: {} }), read('rules.json', {})]);
+  const [depot, watchlist, prices, rules, signals, journal, state] = await Promise.all([read('depot.json', { positions: [] }), read('watchlist.json', { items: [] }), read('prices/latest.json', { quotes: {}, fx: {} }), read('rules.json', {}), read('signals.json', { items: [] }), read('journal.json', { entries: [] }), read('state.json', {})]);
   const model = rules?.research?.model || DEFAULT_MODEL;
-  const titles = titlesFor(depot, watchlist, prices);
+  const allTitles = titlesFor(depot, watchlist, prices);
+  let ranking = null;
+  try {
+    ranking = rank({ depot, watchlist, rules, prices, signals, journal, research: prev, state, today });
+  } catch (e) {
+    log(`Websuche: Rangliste nicht berechenbar (${e.message}), suche alle Titel.`);
+  }
+  const chosen = ranking || !allTitles.length ? selectTitles(allTitles, { ranking, signals, prev, today, top: rules?.research?.top ?? 6, refreshDays: rules?.research?.refreshDays ?? 28 }) : allTitles.map((t) => ({ symbol: t.symbol, why: 'alle' }));
+  const titles = allTitles.filter((t) => chosen.some((c) => c.symbol === t.symbol));
+  log(`Websuche: ${titles.length} von ${allTitles.length} Titeln diese Woche: ${chosen.map((c) => `${c.symbol} (${c.why})`).join(', ')}.`);
   const items = { ...(prev.items || {}) };
   const total = { input: 0, output: 0, searches: 0 };
   const errors = [];
@@ -155,9 +187,9 @@ export async function runResearch({ dataDir, client, today = new Date().toISOStr
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, titles.length) }, worker));
   // Titel, die nicht mehr im Depot oder auf der Watchlist sind, entfernen
-  for (const k of Object.keys(items)) if (!titles.some((t) => t.symbol === k)) delete items[k];
+  for (const k of Object.keys(items)) if (!allTitles.some((t) => t.symbol === k)) delete items[k];
   const costUsd = Math.round(estimateUsd(model, total) * 100) / 100;
-  const out = { updatedAt: new Date(`${today}T12:00:00Z`).toISOString(), model, costUsd, usage: total, errors, items };
+  const out = { updatedAt: new Date(`${today}T12:00:00Z`).toISOString(), model, costUsd, usage: total, searched: titles.map((t) => t.symbol), errors, items };
   await mkdir(join(dataDir, 'research'), { recursive: true });
   await writeFile(join(dataDir, 'research/analysts.json'), JSON.stringify(out, null, 2) + '\n');
   log(`Websuche: ${titles.length - errors.length} von ${titles.length} Titeln, ${total.searches} Suchen, geschätzte Kosten USD ${costUsd.toFixed(2)}.`);
