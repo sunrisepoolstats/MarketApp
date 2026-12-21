@@ -172,6 +172,13 @@ export const RULE_TYPES = {
     help: 'Erinnert in festen Abständen daran, die Anlagethese eines Titels zu überprüfen (Geld, Verwässerung, Fortschritt, Markt, Insider, Analysten). Gezählt wird ab dem letzten Thesen-Check, sonst ab dem Stichtag. Meldet auch, wenn noch keine These erfasst ist.',
     params: [{ key: 'months', label: 'Alle wie viele Monate', type: 'number', min: 1, max: 60, step: 1, required: true, default: 12 }],
   },
+  buy_budget: {
+    group: 'depot',
+    label: 'Kaufbudget pro Monat',
+    help: 'Begrenzt, wie viele Kaufsignale pro Depot und Monat voll gemeldet werden. Zählt die Käufe im Journal dieses Monats mit. Gemeldet wird der stärkste Kandidat (grösster Abstand zur Auslöseschwelle), die übrigen kommen auf die Warteliste und erscheinen im Push nur als Anzahl. Watchlist-Titel zählen beim Ziel-Depot mit, das bei der Watchlist eingetragen ist.',
+    constraint: true,
+    params: [{ key: 'count', label: 'Kaufsignale pro Monat', type: 'number', min: 1, step: 1, required: true, default: 1 }],
+  },
   max_trades_month: {
     group: 'depot',
     label: 'Maximale Anzahl Trades',
@@ -286,6 +293,9 @@ export function describeRule(rule, depots = null) {
     case 'max_trades_month':
       text = `Höchstens ${p.count} Trades pro Monat`;
       break;
+    case 'buy_budget':
+      text = `Höchstens ${p.count} ${Number(p.count) === 1 ? 'Kaufsignal' : 'Kaufsignale'} pro Monat voll melden, weitere auf die Warteliste`;
+      break;
     default:
       text = rule.type;
   }
@@ -357,7 +367,8 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
     const signals = [];
     const depotId = row?.depotId ?? null;
     const where = depotId ? `${depotId}/${symbol}` : symbol;
-    const add = (rule, action, st, text, detail = '') => signals.push({ ruleId: rule?.id ?? null, ruleType: rule?.type ?? 'watchlist_entry', action, state: st, text, key: `${rule?.id ?? 'watch'}|${where}|${detail}` });
+    // score: wie deutlich die Schwelle überschritten ist (in Prozentpunkten), für die Rangfolge im Kaufbudget
+    const add = (rule, action, st, text, detail = '', score = null) => signals.push({ ruleId: rule?.id ?? null, ruleType: rule?.type ?? 'watchlist_entry', action, state: st, text, key: `${rule?.id ?? 'watch'}|${where}|${detail}`, ...(st === 'triggered' && score != null ? { score: Math.round(score * 100) / 100 } : {}) });
     if (!q || q.close == null) return { signals, noPrice: true };
     const close = q.close;
 
@@ -377,7 +388,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
             if (close >= lvl) add(rule, action, 'triggered', `Kurs ${close} über Marke ${lvl}`);
             else if (close >= lvl * (1 - NEAR)) add(rule, action, 'near', `Kurs ${close} nahe Marke ${lvl}`);
           } else {
-            if (close <= lvl) add(rule, action, 'triggered', `Kurs ${close} unter Marke ${lvl}`);
+            if (close <= lvl) add(rule, action, 'triggered', `Kurs ${close} unter Marke ${lvl}`, '', (lvl / close - 1) * 100);
             else if (close <= lvl * (1 + NEAR)) add(rule, action, 'near', `Kurs ${close} nahe Marke ${lvl}`);
           }
           break;
@@ -390,7 +401,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           const up = p.direction !== 'down';
           const action = kind === 'position' ? (up ? 'nachkauf' : 'verkauf') : 'kauf';
           const crossed = up ? q.prevClose < prevMa && close >= ma : q.prevClose > prevMa && close <= ma;
-          if (crossed) add(rule, action, 'triggered', `Kurs kreuzt ${per}-Tage-Linie ${up ? 'nach oben' : 'nach unten'}`, q.date);
+          if (crossed) add(rule, action, 'triggered', `Kurs kreuzt ${per}-Tage-Linie ${up ? 'nach oben' : 'nach unten'}`, q.date, 0);
           else if (up ? close < ma && close >= ma * (1 - NEAR) : close > ma && close <= ma * (1 + NEAR)) add(rule, action, 'near', `Kurs nahe der ${per}-Tage-Linie`);
           break;
         }
@@ -399,7 +410,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           const dd = 1 - close / q.high52w;
           const th = Number(p.pct) / 100;
           const action = kind === 'position' ? 'nachkauf' : 'kauf';
-          if (dd >= th) add(rule, action, 'triggered', `${pct(dd)} unter 52-Wochen-Hoch`);
+          if (dd >= th) add(rule, action, 'triggered', `${pct(dd)} unter 52-Wochen-Hoch`, '', (dd - th) * 100);
           else if (dd >= th - NEAR) add(rule, action, 'near', `${pct(dd)} unter 52-Wochen-Hoch (Schwelle ${p.pct} %)`);
           break;
         }
@@ -411,7 +422,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           const tr = p.tranche ? `, Tranche ${p.tranche} ${p.trancheUnit === 'shares' ? 'Stück' : 'CHF'}` : '';
           if (reached.length) {
             const s = reached.at(-1);
-            add(rule, 'nachkauf', 'triggered', `Stufe −${s} % unter ${row.basisKind === 'cost' ? 'Einstand' : 'Startkurs'} erreicht (${pct(drop)})${tr}`, `step${s}`);
+            add(rule, 'nachkauf', 'triggered', `Stufe −${s} % unter ${row.basisKind === 'cost' ? 'Einstand' : 'Startkurs'} erreicht (${pct(drop)})${tr}`, `step${s}`, (drop - s / 100) * 100);
           } else if (steps.length && drop >= steps[0] / 100 - NEAR) {
             add(rule, 'nachkauf', 'near', `${pct(Math.max(drop, 0))} unter ${row.basisKind === 'cost' ? 'Einstand' : 'Startkurs'}, erste Stufe −${steps[0]} %`);
           }
@@ -451,7 +462,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
           if (close <= q.sma200) break; // Trend gebrochen: kein Zukauf
           const action = kind === 'position' ? 'nachkauf' : 'kauf';
           const tr = p.tranche ? `, Tranche ${p.tranche} CHF` : '';
-          if (dd >= lo && dd <= hi) add(rule, action, 'triggered', `Rücksetzer ${pct(dd)} unter 52-Wochen-Hoch, Trend intakt (über 200-Tage-Linie)${tr}`);
+          if (dd >= lo && dd <= hi) add(rule, action, 'triggered', `Rücksetzer ${pct(dd)} unter 52-Wochen-Hoch, Trend intakt (über 200-Tage-Linie)${tr}`, '', dd * 100);
           else if (dd < lo && dd >= Math.max(lo - 0.02, lo / 2)) add(rule, action, 'near', `${pct(dd)} unter 52-Wochen-Hoch (Zukauf ab ${p.minPct} %)`);
           break;
         }
@@ -480,7 +491,7 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
             if (y >= th * 0.95) add(rule, action, 'near', `Rendite ${pct(y)} (${ref}), aber Dividende gekürzt: kein Zukauf`);
             break;
           }
-          if (y >= th) add(rule, action, 'triggered', `Dividendenrendite ${pct(y)} (${ref}), Kurs ${round4(close)}, Rendite-Marke ${round4(q.divAnnual / th)}${tr}`);
+          if (y >= th) add(rule, action, 'triggered', `Dividendenrendite ${pct(y)} (${ref}), Kurs ${round4(close)}, Rendite-Marke ${round4(q.divAnnual / th)}${tr}`, '', (y / th - 1) * 100);
           else if (y >= th * 0.95) add(rule, action, 'near', `Dividendenrendite ${pct(y)} nahe Schwelle (${ref}), Rendite-Marke ${round4(q.divAnnual / th)}`);
           break;
         }
@@ -582,12 +593,42 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
     if (q?.close != null && Number(wl.entryPrice) > 0) {
       const lvl = Number(wl.entryPrice);
       const key = `watch|${wl.symbol}|entry`;
-      if (q.close <= lvl) signals.push({ ruleId: `watchlist:${wl.symbol}`, ruleType: 'watchlist_entry', action: 'kauf', state: 'triggered', text: `Einstiegsmarke ${lvl} erreicht`, key });
+      if (q.close <= lvl) signals.push({ ruleId: `watchlist:${wl.symbol}`, ruleType: 'watchlist_entry', action: 'kauf', state: 'triggered', text: `Einstiegsmarke ${lvl} erreicht`, key, score: Math.round((lvl / q.close - 1) * 10000) / 100 });
       else if (q.close <= lvl * (1 + NEAR)) signals.push({ ruleId: `watchlist:${wl.symbol}`, ruleType: 'watchlist_entry', action: 'kauf', state: 'near', text: `Nahe Einstiegsmarke ${lvl}`, key });
       if (tradeLimitReached) for (const s of signals) if (s.action !== 'verkauf') s.blockedBy = 'Monatslimit an Trades erreicht';
     }
-    items.push({ symbol: wl.symbol, name: wl.name, kind: 'watch', status: statusOf(signals), signals, noPrice: !!noPrice });
+    items.push({ symbol: wl.symbol, name: wl.name, kind: 'watch', ...(wl.depotId ? { targetDepotId: wl.depotId } : {}), status: statusOf(signals), signals, noPrice: !!noPrice });
   }
+
+  // Ausgeblendete Signale («Später») zählen nicht mehr
+  applySnoozes(items, journal, today);
+
+  // Kaufbudget pro Depot: nur die stärksten Kaufsignale voll melden, den Rest auf die Warteliste
+  for (const rule of ruleList.filter((r) => r.type === 'buy_budget')) {
+    for (const dp of depot.depots) {
+      if (Array.isArray(rule.scope?.depotIds) && rule.scope.depotIds.length && !rule.scope.depotIds.includes(dp.id)) continue;
+      const count = Number(rule.params.count);
+      const bought = buysInMonth(journal || { entries: [] }, today, dp.id);
+      let free = Math.max(0, count - bought);
+      const cands = items
+        .filter((i) => (i.kind === 'position' ? i.depotId === dp.id : i.targetDepotId === dp.id))
+        .flatMap((i) => i.signals.filter((s) => s.state === 'triggered' && (s.action === 'kauf' || s.action === 'nachkauf')));
+      // Ungesperrte zuerst, dann nach Stärke
+      cands.sort((a, b) => !!a.blockedBy - !!b.blockedBy || (b.score ?? 0) - (a.score ?? 0));
+      let queued = 0;
+      for (const s of cands) {
+        if (!s.blockedBy && free > 0) {
+          free--;
+          continue;
+        }
+        s.state = 'queued';
+        s.queued = `Warteliste: Kaufbudget ${count} pro Monat${bought ? `, diesen Monat schon ${bought} gekauft` : ''}`;
+        queued++;
+      }
+      if (queued) depotNotes.push(`${dp.name}: Kaufbudget ${bought} von ${count} diesen Monat genutzt, ${queued} ${queued === 1 ? 'Kaufsignal' : 'Kaufsignale'} auf der Warteliste.`);
+    }
+  }
+  for (const it of items) it.status = statusOf(it.signals);
   return { items, depotNotes, valuation: { totalChf: val.totalChf, costTotalChf: val.costTotalChf, missing: val.missing } };
 }
 
@@ -624,8 +665,40 @@ function round4(x) {
 
 export function statusOf(signals) {
   if (signals.some((s) => s.state === 'triggered' && !s.blockedBy)) return 'triggered';
-  if (signals.length) return 'watch';
+  if (signals.some((s) => s.state !== 'snoozed')) return 'watch';
   return 'none';
 }
 
 export const ACTION_LABELS = { kauf: 'Kauf', nachkauf: 'Nachkauf', verkauf: 'Verkauf', pruefen: 'Prüfen' };
+
+/** Käufe im Kalendermonat des Stichtags in einem Depot (Einträge ohne Depot zählen überall). */
+export function buysInMonth(journal, isoDate, depotId) {
+  const month = isoDate.slice(0, 7);
+  return journal.entries.filter((e) => e.kind === 'trade' && e.side === 'buy' && e.date?.slice(0, 7) === month && (!e.depotId || e.depotId === depotId)).length;
+}
+
+/** Bis wann ein Signal ausgeblendet ist (letzter «Später»-Eintrag im Journal), oder null. */
+export function snoozedUntil(journal, key, today) {
+  let until = null;
+  for (const e of journal?.entries || []) if (e.kind === 'signal_snooze' && e.key === key && e.until >= today && (!until || e.until > until)) until = e.until;
+  return until;
+}
+
+/**
+ * Markiert ausgeblendete Signale (state 'snoozed', snoozedUntil) und setzt den Status neu.
+ * Wird vom Prüflauf und von der App (für frisch ausgeblendete Signale) verwendet.
+ */
+export function applySnoozes(items, journal, today) {
+  for (const it of items || []) {
+    for (const s of it.signals || []) {
+      if (s.state !== 'triggered' && s.state !== 'queued') continue;
+      const until = snoozedUntil(journal, s.key, today);
+      if (until) {
+        s.state = 'snoozed';
+        s.snoozedUntil = until;
+      }
+    }
+    it.status = statusOf(it.signals || []);
+  }
+  return items;
+}

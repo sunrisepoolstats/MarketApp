@@ -2,7 +2,7 @@ import { store, newId, todayIso } from './store.js';
 import { loadSettings, saveSettings, clearSettings, Repo } from './github.js';
 import { esc, num, chf, pct, cls, date, dateTime, toast, modal, formData, busy } from './ui.js';
 import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filterPositions, groupTotals, fillStartPrices, withStart, basisMap, applyDividend, dividendStats } from './engine/portfolio.js';
-import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps, appliesTo } from './engine/rules.js';
+import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps, appliesTo, applySnoozes } from './engine/rules.js';
 import { viewChat, viewChatSettings, loadClaudeSettings, saveClaudeSettings, startPositionChat, thesisCheckPrompt, THESIS_VERDICTS } from './chat.js';
 import { showTransfer, scanTransfer } from './transfer.js';
 
@@ -19,6 +19,14 @@ const ROUTES = {
 };
 
 window.addEventListener('hashchange', render);
+// «Später» bei einem Signal (auch in Dialogen)
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-snooze]');
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openSnooze(JSON.parse(b.dataset.snooze), b.closest('dialog'));
+});
 document.getElementById('reload').addEventListener('click', async () => {
   await loadData(true);
   render();
@@ -36,6 +44,8 @@ async function loadData(showToast = false) {
   try {
     await store.load();
     await ensureStartPrices();
+    // Seit dem Prüflauf ausgeblendete Signale gleich berücksichtigen
+    if (store.data?.signals?.items) applySnoozes(store.data.signals.items, store.data.journal, todayIso());
     if (showToast) toast('Daten neu geladen');
   } catch (e) {
     store.data = null;
@@ -185,17 +195,57 @@ function statusChip(item) {
 }
 
 function signalList(item) {
-  if (!item?.signals?.length) return '<p class="muted">Keine Regel in der Nähe der Auslöseschwelle.</p>';
-  return `<ul class="signals">${item.signals
+  const list = (item?.signals || []).filter((s) => s.state !== 'snoozed');
+  const hidden = (item?.signals || []).filter((s) => s.state === 'snoozed');
+  const hiddenNote = hidden.length ? `<p class="muted small">Ausgeblendet: ${hidden.map((s) => `${esc(ACTION_LABELS[s.action] || s.action)} bis ${date(s.snoozedUntil)}`).join(', ')}</p>` : '';
+  if (!list.length) return `<p class="muted">Keine Regel in der Nähe der Auslöseschwelle.</p>${hiddenNote}`;
+  return `<ul class="signals">${list
     .map(
       (s) => `<li class="${s.state === 'triggered' && !s.blockedBy ? 'trig' : 'near'}">
         <strong>${esc(ACTION_LABELS[s.action] || s.action)}</strong> · ${esc(s.text)}
         ${s.blockedBy ? `<br><span class="muted">Gesperrt: ${esc(s.blockedBy)}</span>` : ''}
+        ${s.queued ? `<br><span class="muted">${esc(s.queued)}</span>` : ''}
         ${s.cash ? `<br><span class="${/reicht nicht|kein freier/.test(s.cash) ? 'neg' : 'muted'}">${esc(s.cash)}</span>` : ''}
         ${s.state === 'near' ? '<span class="muted"> (in der Nähe)</span>' : ''}
+        ${s.state === 'triggered' || s.state === 'queued' ? `<br><button type="button" class="btn small" title="Signal bewusst nicht umsetzen und eine Zeit lang ausblenden" data-snooze="${esc(JSON.stringify({ key: s.key, ruleId: s.ruleId, action: s.action, text: s.text, symbol: item.symbol, depotId: item.depotId || null }))}">Erledigt / Später</button>` : ''}
       </li>`,
     )
-    .join('')}</ul>`;
+    .join('')}</ul>${hiddenNote}`;
+}
+
+const SNOOZE_REASONS = { skip: 'Bewusst nicht umgesetzt', money: 'Kein Geld frei', later: 'Später nochmals ansehen', done: 'Schon erledigt (z.B. Kauf nicht erfasst)' };
+
+/** Signal ausblenden: Journal-Eintrag «signal_snooze», gilt bis zum gewählten Datum. */
+function openSnooze(sig, parentDialog) {
+  const until0 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const dlg = modal(`
+    <h2>${esc(sig.symbol)}: Signal ausblenden</h2>
+    <p><strong>${esc(ACTION_LABELS[sig.action] || sig.action)}</strong> · ${esc(sig.text)}</p>
+    <form class="form">
+      <div class="grid2">
+        <label>Grund<select name="reason">${Object.entries(SNOOZE_REASONS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+        <label>Ausblenden bis<input name="until" type="date" required value="${until0}"></label>
+      </div>
+      <label>Notiz<input name="note" placeholder="optional"></label>
+      <p class="muted small">Das Signal erscheint bis zu diesem Datum nicht mehr und wird nicht gepusht. Der Eintrag steht im Journal. Wurde der Kauf schon gemacht, erfasse besser den Trade.</p>
+      <p class="row-between"><span></span><button class="btn primary">Ausblenden</button></p>
+    </form>`);
+  const form = dlg.querySelector('form');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const f = formData(form);
+    busy(form.querySelector('.primary'), () =>
+      store.mutate((data) => {
+        data.journal.entries.push({ id: newId('j'), kind: 'signal_snooze', date: todayIso(), at: new Date().toISOString(), key: sig.key, ruleId: sig.ruleId, action: sig.action, text: sig.text, symbol: sig.symbol, depotId: sig.depotId, until: f.until, reason: f.reason, note: f.note || '' });
+      }, `Signal ausgeblendet: ${sig.symbol}`),
+    ).then(() => {
+      if (store.data?.signals?.items) applySnoozes(store.data.signals.items, store.data.journal, todayIso());
+      dlg.close();
+      parentDialog?.close?.();
+      toast(`Ausgeblendet bis ${date(f.until)}`);
+      render();
+    }, () => {});
+  };
 }
 
 function rulesChangedSinceRun() {
@@ -636,7 +686,7 @@ function openTradeForm(symbol, depotId = null) {
     const side = el('side').value;
     const groups = side === 'buy' ? ['kauf', 'nachkauf', 'depot'] : ['verkauf', 'depot'];
     const item = signalsFor(s, pos ? dId : null);
-    const trig = new Set((item?.signals || []).filter((x) => x.state === 'triggered' && !x.blockedBy).map((x) => x.ruleId));
+    const trig = new Set((item?.signals || []).filter((x) => (x.state === 'triggered' || x.state === 'queued') && !x.blockedBy).map((x) => x.ruleId));
     const opts = d.rules.rules
       .filter((r) => groups.includes(RULE_TYPES[r.type]?.group) && !RULE_TYPES[r.type]?.constraint && appliesTo(r, s, dId))
       .map((r) => ({ id: r.id, label: `${trig.has(r.id) ? '✓ ausgelöst: ' : ''}${describeRule(r, depots())}` }));
@@ -1027,6 +1077,7 @@ function openWatch(symbol) {
         <label>Währung<select name="currency">${['USD', 'AUD', 'CAD', 'GBP', 'EUR', 'CHF'].map((c) => `<option ${w?.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
         <label>Einstiegsmarke (Kurs)<input name="entryPrice" type="number" step="any" min="0" value="${esc(w?.entryPrice ?? '')}"></label>
         <label>Typ<select name="type">${['Aktie', 'ETF', 'Fonds', 'Andere'].map((t) => `<option ${w?.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label title="Für das Kaufbudget: Kaufsignale dieses Titels zählen bei diesem Depot mit">Ziel-Depot<select name="depotId"><option value="">(keines)</option>${depots().map((x) => `<option value="${esc(x.id)}" ${w?.depotId === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
       </div>
       <label>Kaufgrund / These<textarea name="reason" rows="3">${esc(w?.reason || '')}</textarea></label>
       <p class="row-between">${w ? '<button type="button" class="btn danger" data-act="del">Entfernen</button>' : '<span></span>'}<button class="btn primary">Speichern</button></p>
@@ -1036,7 +1087,7 @@ function openWatch(symbol) {
     e.preventDefault();
     const f = formData(form);
     const sym = f.symbol.toUpperCase();
-    const item = { symbol: sym, yahoo: f.yahoo || sym, name: f.name, currency: f.currency, type: f.type, entryPrice: f.entryPrice ? Number(f.entryPrice) : null, reason: f.reason, addedAt: w?.addedAt || todayIso() };
+    const item = { symbol: sym, yahoo: f.yahoo || sym, name: f.name, currency: f.currency, type: f.type, entryPrice: f.entryPrice ? Number(f.entryPrice) : null, reason: f.reason, ...(f.depotId ? { depotId: f.depotId } : {}), addedAt: w?.addedAt || todayIso() };
     busy(form.querySelector('.primary'), () =>
       store.mutate((data) => {
         data.watchlist.items = data.watchlist.items || [];
@@ -1247,11 +1298,11 @@ function viewJournal() {
   const entries = [...d.journal.entries].sort((a, b) => (b.at || b.date).localeCompare(a.at || a.date));
   const filter = sessionStorage.getItem('journalFilter') || 'all';
   const shown = entries.filter((e) => filter === 'all' || e.kind === filter);
-  const label = { trade: 'Trade', dividend: 'Dividende', rule_change: 'Regel', correction: 'Korrektur', depot_change: 'Depot', note: 'Notiz', thesis_check: 'Thesen-Check' };
+  const label = { trade: 'Trade', dividend: 'Dividende', rule_change: 'Regel', correction: 'Korrektur', depot_change: 'Depot', note: 'Notiz', thesis_check: 'Thesen-Check', signal_snooze: 'Signal ausgeblendet' };
   main.innerHTML = `
     <section class="card">
       <div class="row-between"><h2>Journal</h2><div><button class="btn small" id="div">Dividende erfassen</button> <button class="btn primary small" id="trade">Trade erfassen</button></div></div>
-      <div class="filters">${[['all', 'Alle'], ['trade', 'Trades'], ['dividend', 'Dividenden'], ['rule_change', 'Regeländerungen'], ['correction', 'Korrekturen'], ['thesis_check', 'Thesen-Checks']].map(([k, l]) => `<button class="btn small ${filter === k ? 'primary' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+      <div class="filters">${[['all', 'Alle'], ['trade', 'Trades'], ['dividend', 'Dividenden'], ['rule_change', 'Regeländerungen'], ['correction', 'Korrekturen'], ['thesis_check', 'Thesen-Checks'], ['signal_snooze', 'Ausgeblendet']].map(([k, l]) => `<button class="btn small ${filter === k ? 'primary' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
       ${
         shown.length
           ? `<ul class="journal">${shown
@@ -1267,6 +1318,7 @@ function viewJournal() {
                 else if (e.kind === 'depot_change') body = `Depot ${esc(e.action)}: <strong>${esc(e.summary)}</strong>`;
                 else if (e.kind === 'rule_change') body = `Regel ${esc(e.action)}: ${esc(e.summary)}`;
                 else if (e.kind === 'thesis_check') body = `Thesen-Check <strong>${esc(e.symbol)}</strong>: ${esc(THESIS_VERDICTS[e.verdict] || e.verdict)}${e.note ? ` · ${esc(e.note)}` : ''}${e.secondDelay ? ' · <span class="neg">zum zweiten Mal verzögert</span>' : ''}`;
+                else if (e.kind === 'signal_snooze') body = `<strong>${esc(e.symbol)}</strong> ${esc(ACTION_LABELS[e.action] || e.action || '')} ausgeblendet bis ${date(e.until)}: ${esc(SNOOZE_REASONS[e.reason] || e.reason || '')}<br><small class="muted">${esc(e.text || '')}${e.note ? ` · ${esc(e.note)}` : ''}</small>`;
                 else if (e.kind === 'correction') body = `Korrektur <strong>${esc(e.symbol)}</strong>: ${esc(e.reason)}${e.after ? ` · neu ${e.after.shares == null ? '? ' : num(e.after.shares, 0)} Stück, Einstand ${num(e.after.costPrice)}` : ' · Position entfernt'}`;
                 else body = esc(e.text || '');
                 if (multiDepot() && e.depotId) body += ` <span class="chip">${esc(depotName(e.depotId))}</span>`;
