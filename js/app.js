@@ -1135,7 +1135,7 @@ function viewRanking() {
         <span><span class="muted small" id="rstate"></span> <button class="btn small" id="rundo">Verwerfen</button> <button class="btn primary small" id="rsave">Speichern</button></span></p>
     </section>
     <div id="rlists"></div>
-    <p class="muted small">Analysten und News: ${res.updatedAt ? `Websuche vom ${date(res.updatedAt)}${res.costUsd != null ? ` (geschätzte Kosten USD ${Number(res.costUsd).toFixed(2)})` : ''}${res.errors?.length ? `, ${res.errors.length} Fehler` : ''}` : 'noch keine Websuche. Sie läuft einmal pro Woche mit dem täglichen Prüflauf, sobald dein Claude-Schlüssel als Secret ANTHROPIC_API_KEY im Daten-Repository hinterlegt ist (Anleitung, Schritt 9).'}</p>`;
+    <p class="muted small">Analysten und News: ${res.updatedAt ? `Websuche vom ${date(res.updatedAt)}${res.costUsd != null ? ` (geschätzte Kosten USD ${Number(res.costUsd).toFixed(2)})` : ''}${res.errors?.length ? `, ${res.errors.length} Fehler` : ''}` : 'noch keine Websuche. Sie läuft einmal pro Woche mit dem täglichen Prüflauf, sobald dein Claude-Schlüssel als Secret MARKET_WEB_ANALYSE_KEY im Daten-Repository hinterlegt ist (Anleitung, Schritt 9).'}</p>`;
   drawRankLists();
 
   main.querySelectorAll('[data-w]').forEach(

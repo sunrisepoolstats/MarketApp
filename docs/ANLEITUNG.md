@@ -160,7 +160,7 @@ Unter **Rangliste** ordnet die App alle Kaufkandidaten und Positionen nach Punkt
 Den Faktor «Analysten und News» liefert eine Websuche mit Claude, einmal pro Woche zusammen mit dem täglichen Prüflauf. Dafür braucht das Daten-Repository deinen Claude-Schlüssel als Secret:
 
 1. Im Daten-Repository `marketapp-data` auf **Settings → Secrets and variables → Actions → New repository secret**.
-2. Name: `ANTHROPIC_API_KEY`, Wert: dein Schlüssel aus der Claude Console (derselbe wie im Chat oder ein eigener).
+2. Name: `MARKET_WEB_ANALYSE_KEY`, Wert: dein Schlüssel aus der Claude Console (derselbe wie im Chat oder ein eigener).
 3. Speichern. Die erste Suche läuft beim nächsten Prüflauf. Wer nicht warten will: unter **Actions → Täglicher Prüflauf → Run workflow**.
 
 Ohne Secret wird die Suche einfach übersprungen; der Faktor ist dann neutral. Die geschätzten Kosten pro Suche stehen unten auf der Seite Rangliste.
