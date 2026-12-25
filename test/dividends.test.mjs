@@ -86,3 +86,24 @@ test('Zahlungen pro Jahr aus dem Abstand: Quartalszahler mit 9 Zahlungen in 2 Ja
   assert.equal(d.divPerYear, 4);
   assert.equal(d.divAnnual, 2);
 });
+
+test('Sonderdividenden zählen nicht zu Rendite, Durchschnitt und Zahlungen pro Jahr', () => {
+  const half = [];
+  for (let y = 2022; y <= 2026; y++) half.push({ date: `${y}-04-09`, amount: 1.2 }, { date: `${y}-08-06`, amount: 0.8 });
+  const clean = dividendIndicators(S, half);
+  // Zwei Zahlungen im Jahr mit ungleichen Abständen
+  assert.equal(clean.divPerYear, 2);
+  assert.equal(clean.divAnnual, 2);
+  // Eigene Zahlung (wie Reckitt, Februar 2026)
+  const withSpecial = [...half, { date: '2026-02-02', amount: 2.4 }].sort((a, b) => a.date.localeCompare(b.date));
+  assert.notEqual(dividendIndicators(S, withSpecial).divAnnual, 2);
+  const { divSpecialExcluded, ...rest } = dividendIndicators(S, withSpecial, [{ date: '2026-02-04' }]);
+  assert.equal(divSpecialExcluded, true);
+  assert.deepEqual(rest, clean);
+  // Teil einer Zahlung (wie Cembra, 4.60 + 1.00 am gleichen Tag)
+  const part = dividendIndicators(S, yearly([4, 4, 4, 4, 5.6]), [{ date: '2026-04-14', amount: 1 }]);
+  assert.equal(part.divAnnual, 4.6);
+  assert.equal(part.divPrevAnnual, 4);
+  // Ohne Treffer bleibt alles gleich
+  assert.deepEqual(dividendIndicators(S, half, [{ date: '2020-01-01' }]), clean);
+});
