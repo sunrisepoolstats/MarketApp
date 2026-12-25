@@ -59,14 +59,13 @@ export function dividendIndicators(series, allDividends, special = []) {
   const lastDate = series.at(-1).date;
   const close = series.at(-1).close;
   const minus = (iso, days) => new Date(Date.parse(iso) - days * 86400000).toISOString().slice(0, 10);
-  // Zahlungen pro Jahr aus dem typischen Abstand (Median) der letzten Zahlungen schätzen.
-  // Robuster als «Anzahl in 2 Jahren / 2», das je nach Fensterrand eine Zahlung zu viel zählt.
+  // Zahlungen pro Jahr aus dem mittleren Abstand der letzten Zahlungen schätzen. Robuster als «Anzahl in
+  // 2 Jahren / 2» (zählt je nach Fensterrand eine zu viel) und als der Median, der bei ungleichen Abständen
+  // (z.B. April und August) drei statt zwei Zahlungen ergibt.
   const recent = dividends.filter((d) => d.date > minus(lastDate, 3 * 365)).slice(-9);
-  const gaps = [];
-  for (let i = 1; i < recent.length; i++) gaps.push((Date.parse(recent[i].date) - Date.parse(recent[i - 1].date)) / 86400000);
-  gaps.sort((x, y) => x - y);
-  const median = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 365;
-  const perYear = Math.max(1, Math.min(12, Math.round(365 / Math.max(median, 1))));
+  const span = recent.length > 1 ? (Date.parse(recent.at(-1).date) - Date.parse(recent[0].date)) / 86400000 : 0;
+  const gap = span > 0 ? span / (recent.length - 1) : 365;
+  const perYear = Math.max(1, Math.min(12, Math.round(365 / Math.max(gap, 1))));
   const lastN = dividends.slice(-perYear);
   const prevN = dividends.slice(-2 * perYear, -perYear);
   const annual = lastN.reduce((a, d) => a + d.amount, 0);

@@ -91,6 +91,9 @@ test('Sonderdividenden zählen nicht zu Rendite, Durchschnitt und Zahlungen pro 
   const half = [];
   for (let y = 2022; y <= 2026; y++) half.push({ date: `${y}-04-09`, amount: 1.2 }, { date: `${y}-08-06`, amount: 0.8 });
   const clean = dividendIndicators(S, half);
+  // Zwei Zahlungen im Jahr mit ungleichen Abständen
+  assert.equal(clean.divPerYear, 2);
+  assert.equal(clean.divAnnual, 2);
   // Eigene Zahlung (wie Reckitt, Februar 2026)
   const withSpecial = [...half, { date: '2026-02-02', amount: 2.4 }].sort((a, b) => a.date.localeCompare(b.date));
   assert.notEqual(dividendIndicators(S, withSpecial).divAnnual, 2);
