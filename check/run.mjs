@@ -71,8 +71,8 @@ export async function main() {
   const previous = await readJson('prices/latest.json', { quotes: {}, fx: {} });
 
   const instruments = new Map();
-  for (const p of depot.positions) if (!instruments.has(p.symbol)) instruments.set(p.symbol, { symbol: p.symbol, yahoo: p.yahoo || p.symbol, currency: p.currency, openedAt: p.openedAt || null, held: true });
-  for (const w of watchlist.items || []) if (!instruments.has(w.symbol)) instruments.set(w.symbol, { symbol: w.symbol, yahoo: w.yahoo || w.symbol, currency: w.currency, held: false });
+  for (const p of depot.positions) if (!instruments.has(p.symbol)) instruments.set(p.symbol, { symbol: p.symbol, yahoo: p.yahoo || p.symbol, currency: p.currency, openedAt: p.openedAt || null, held: true, specialDividends: p.specialDividends });
+  for (const w of watchlist.items || []) if (!instruments.has(w.symbol)) instruments.set(w.symbol, { symbol: w.symbol, yahoo: w.yahoo || w.symbol, currency: w.currency, held: false, specialDividends: w.specialDividends });
 
   const problems = [];
   const quotes = {};
@@ -80,7 +80,7 @@ export async function main() {
   await mapLimit([...instruments.values()], 4, async (ins) => {
     try {
       const { currency, series, dividends } = await source.fetchDaily(ins.yahoo);
-      const ind = { ...computeIndicators(series), ...(dividendIndicators(series, dividends) || {}) };
+      const ind = { ...computeIndicators(series), ...(dividendIndicators(series, dividends, ins.specialDividends) || {}) };
       seriesBySymbol[ins.symbol] = series;
       quotes[ins.symbol] = { yahoo: ins.yahoo, currency, ...ind, stale: false };
       if (ins.currency && currency && ins.currency !== currency) {

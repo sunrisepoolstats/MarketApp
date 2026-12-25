@@ -224,6 +224,7 @@ export function applyTrade(depot, trade) {
         startDate: trade.date,
         startFx: rate,
         startChf: round(addChf, 2),
+        ...(m.specialDividends ? { specialDividends: m.specialDividends } : {}),
         note: '',
       });
     } else {

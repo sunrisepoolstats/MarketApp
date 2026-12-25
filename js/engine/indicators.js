@@ -53,7 +53,8 @@ export function annualVol(closes) {
  * geschätzt). Das ist robuster als ein fixes 12-Monats-Fenster, wenn sich der Zahltag verschiebt.
  * Ø-Rendite 5 Jahre = (Dividenden der letzten 5 Jahre / Jahre) / Durchschnittskurs derselben Zeit.
  */
-export function dividendIndicators(series, dividends) {
+export function dividendIndicators(series, allDividends, special = []) {
+  const dividends = withoutSpecial(allDividends, special);
   if (!series?.length || !dividends?.length) return null;
   const lastDate = series.at(-1).date;
   const close = series.at(-1).close;
@@ -90,7 +91,30 @@ export function dividendIndicators(series, dividends) {
     divSuspended: suspended,
     divYield: close > 0 ? (suspended ? 0 : annual) / close : null,
     divYieldAvg5y: avgYield5y,
+    ...(dividends !== allDividends ? { divSpecialExcluded: true } : {}),
   };
+}
+
+/**
+ * Rechnet einmalige Sonderdividenden heraus, damit Rendite und Durchschnitt nur die ordentliche Dividende zeigen.
+ * special: [{ date (Ex-Tag, ±7 Tage), amount? }]; ohne amount zählt die ganze Zahlung an diesem Tag als Sonderdividende,
+ * mit amount nur dieser Teil (z.B. ordentliche und Sonderdividende in einer Zahlung).
+ */
+export function withoutSpecial(dividends, special) {
+  if (!dividends?.length || !special?.length) return dividends;
+  let changed = false;
+  const out = [];
+  for (const d of dividends) {
+    const s = special.find((x) => x?.date && Math.abs(Date.parse(x.date) - Date.parse(d.date)) <= 7 * 86400000);
+    if (!s) {
+      out.push(d);
+      continue;
+    }
+    changed = true;
+    const rest = s.amount > 0 ? Math.round((d.amount - s.amount) * 1e6) / 1e6 : 0;
+    if (rest > 0) out.push({ ...d, amount: rest });
+  }
+  return changed ? out : dividends;
 }
 
 /** Höchster Schlusskurs ab einem Datum (inklusive), für den Trailing-Stop. */

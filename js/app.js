@@ -391,7 +391,7 @@ function openPosition(key) {
       <dt>G/V</dt><dd class="${cls(r.pnlChf)}">${pct(r.pnlPct)} in ${esc(r.currency)} · CHF ${chf(r.pnlChf, 2)} (${pct(r.pnlPctChf)})</dd>
       <dt>50-/200-Tage-Linie</dt><dd>${num(q?.sma50)} / ${num(q?.sma200)}</dd>
       <dt>52-Wochen-Hoch</dt><dd>${num(q?.high52w)}</dd>
-      ${q?.divYield != null ? `<dt>Dividendenrendite</dt><dd>${pct(q.divYield * 100, false)} <small class="muted">(Jahresdividende ${num(q.divAnnual)}${q.divYieldAvg5y ? `, Ø 5 Jahre ${pct(q.divYieldAvg5y * 100, false)}` : ''})</small></dd>` : ''}
+      ${q?.divYield != null ? `<dt>Dividendenrendite</dt><dd>${pct(q.divYield * 100, false)} <small class="muted">(Jahresdividende ${num(q.divAnnual)}${q.divSpecialExcluded ? ' ohne Sonderdividende' : ''}${q.divYieldAvg5y ? `, Ø 5 Jahre ${pct(q.divYieldAvg5y * 100, false)}` : ''})</small></dd>` : ''}
       <dt>Höchstkurs seit Kauf/Stichtag</dt><dd>${hi ? `${num(hi.high)} <small class="muted">(ab ${date(hi.since)})</small>` : '–'}</dd>
       <dt>Kursquelle</dt><dd><code>${esc(r.yahoo)}</code></dd>
       <dt>Depot</dt><dd>${esc(dp?.name || '–')}${dp?.bank ? ` · ${esc(dp.bank)}` : ''}${dp?.purpose ? ` · ${esc(dp.purpose)}` : ''}</dd>
@@ -582,7 +582,7 @@ function openCorrection(key, depotId = null, { preset = null, source = null, onS
     const startChanged = !p || startPrice !== (p.startPrice ?? null) || startDate !== (p.startDate ?? null) || shares !== (p.shares ?? null) || form.dataset.restart;
     const startFx = startPrice == null ? null : form.dataset.restart || !p?.startFx || startPrice !== p.startPrice ? rate : p.startFx;
     const start = startPrice == null ? { startPrice: null, startDate: null, startFx: null, startChf: null } : { startPrice, startDate, startFx, startChf: startChanged ? (shares != null && startFx ? Math.round(shares * startPrice * startFx * 100) / 100 : null) : p.startChf ?? null };
-    const after = { symbol: sym, depotId: f.depotId, yahoo: f.yahoo.trim() || sym, name: f.name, type: f.type, currency: f.currency, shares, costPrice, costChf, openedAt: f.openedAt || null, ...start, note: f.note };
+    const after = { symbol: sym, depotId: f.depotId, yahoo: f.yahoo.trim() || sym, name: f.name, type: f.type, currency: f.currency, shares, costPrice, costChf, openedAt: f.openedAt || null, ...start, ...(p?.specialDividends ? { specialDividends: p.specialDividends } : {}), note: f.note };
     const reason = f.reason.trim() || (p ? 'Korrektur ohne Angabe' : 'Ersterfassung');
     busy(form.querySelector('.primary'), () => saveCorrection(p ? key : null, after, reason)).then(() => {
       dlg.close();
@@ -784,8 +784,8 @@ function openTradeForm(symbol, depotId = null) {
         const wl = (data.watchlist.items || []).find((w) => w.symbol === s);
         const inDepot = data.depot.positions.some((p) => p.symbol === s && p.depotId === f.depotId);
         const elsewhere = data.depot.positions.find((p) => p.symbol === s);
-        if (!isNew && !inDepot && elsewhere) trade.meta = { yahoo: elsewhere.yahoo, name: elsewhere.name, currency: elsewhere.currency, type: elsewhere.type };
-        else if (!isNew && !inDepot && wl) trade.meta = { yahoo: wl.yahoo, name: wl.name, currency: wl.currency, type: wl.type || 'Aktie' };
+        if (!isNew && !inDepot && elsewhere) trade.meta = { yahoo: elsewhere.yahoo, name: elsewhere.name, currency: elsewhere.currency, type: elsewhere.type, specialDividends: elsewhere.specialDividends };
+        else if (!isNew && !inDepot && wl) trade.meta = { yahoo: wl.yahoo, name: wl.name, currency: wl.currency, type: wl.type || 'Aktie', specialDividends: wl.specialDividends };
         const { depot, realizedChf, realizedBasis, cashAfter, reinvestedChf } = applyTrade(data.depot, trade);
         data.depot = { ...depot, updatedAt: new Date().toISOString() };
         if (f.side === 'buy' && wl) data.watchlist.items = data.watchlist.items.filter((w) => w.symbol !== s);
@@ -1089,7 +1089,7 @@ function openWatch(symbol) {
     e.preventDefault();
     const f = formData(form);
     const sym = f.symbol.toUpperCase();
-    const item = { symbol: sym, yahoo: f.yahoo || sym, name: f.name, currency: f.currency, type: f.type, entryPrice: f.entryPrice ? Number(f.entryPrice) : null, reason: f.reason, ...(f.depotId ? { depotId: f.depotId } : {}), addedAt: w?.addedAt || todayIso() };
+    const item = { symbol: sym, yahoo: f.yahoo || sym, name: f.name, currency: f.currency, type: f.type, entryPrice: f.entryPrice ? Number(f.entryPrice) : null, reason: f.reason, ...(f.depotId ? { depotId: f.depotId } : {}), ...(w?.specialDividends ? { specialDividends: w.specialDividends } : {}), addedAt: w?.addedAt || todayIso() };
     busy(form.querySelector('.primary'), () =>
       store.mutate((data) => {
         data.watchlist.items = data.watchlist.items || [];
