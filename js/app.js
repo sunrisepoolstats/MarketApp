@@ -429,7 +429,7 @@ function openPosition(key) {
   };
 }
 
-// Anlagethese pro Position (für den jährlichen Thesen-Check)
+// Anlagethese pro Position (für den regelmässigen Thesen-Check)
 function openThesis(key) {
   const p = findPos(key);
   if (!p) return;
@@ -471,7 +471,7 @@ function openThesisDone(key) {
       <label>Datum<input type="date" name="date" value="${todayIso()}" required></label>
       <label>Urteil<select name="verdict">${Object.entries(THESIS_VERDICTS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
       <label>Kurze Begründung<textarea name="note" rows="3"></textarea></label>
-      <p class="muted small">Zweimal hintereinander «verzögert» zählt wie «gescheitert».</p>
+      <p class="muted small">Ein Quartal ohne Fortschritt ist noch kein Verkaufsgrund. «Gescheitert» gilt, wenn ein Ausstiegsgrund deiner These eingetreten ist.</p>
       <p class="row-between"><span></span><button class="btn primary">Speichern</button></p>
     </form>`);
   const form = dlg.querySelector('form');
@@ -491,7 +491,7 @@ function openThesisDone(key) {
         }, `Thesen-Check ${p.symbol}`)
         .then(() => {
           dlg.close();
-          toast(twice ? 'Gespeichert. Zum zweiten Mal «verzögert»: nach deiner Regel heisst das verkaufen.' : 'Thesen-Check gespeichert');
+          toast(twice ? 'Gespeichert. Zum zweiten Mal in Folge «verzögert»: prüf die Ausstiegsgründe deiner These.' : 'Thesen-Check gespeichert');
           render();
         }),
     );

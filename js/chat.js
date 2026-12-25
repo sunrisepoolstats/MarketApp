@@ -59,7 +59,7 @@ export function thesisCheckPrompt(pos) {
 5. Insider: Hat das Management Aktien gekauft oder verkauft?
 6. Analysten: Haben sich Empfehlungen und Kursziele in den letzten 3 bis 6 Monaten klar verschoben?
 Meine These: ${pos.thesis ? pos.thesis : '(noch keine erfasst, bitte hilf mir, eine in einem Satz mit 3 bis 4 messbaren Meilensteinen zu formulieren)'}
-Schlag zum Schluss ein Urteil vor: auf Kurs, verzögert oder gescheitert. Ich entscheide selbst.`;
+Schlag zum Schluss ein Urteil vor: auf Kurs, verzögert oder gescheitert. Der Horizont ist lang: Ein Quartal ohne Fortschritt heisst höchstens verzögert, gescheitert nur, wenn ein Ausstiegsgrund der These eingetreten ist. Ich entscheide selbst.`;
 }
 
 /** Startet ein Analyse-Gespräch zu einer Position, mit vorbereitetem Text im Eingabefeld. */
