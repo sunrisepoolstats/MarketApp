@@ -157,15 +157,11 @@ Mit **Neustart ab heute** setzt du den Startkurs neu: für eine Position im Fens
 
 Unter **Rangliste** ordnet die App alle Kaufkandidaten und Positionen nach Punkten (0 bis 100): Platz im Depot, Kurs-Situation, Analysten und News, These. Mit den Reglern stellst du ein, wie stark jeder Faktor zählt; «Speichern» hält die Änderung im Journal fest.
 
-Den Faktor «Analysten und News» liefert eine Websuche mit Claude, einmal pro Woche zusammen mit dem täglichen Prüflauf. Dafür braucht das Daten-Repository deinen Claude-Schlüssel als Secret:
+Den Faktor «Analysten und News» liefert eine Websuche mit Claude, einmal pro Woche am Sonntagabend. Sie läuft als geplante Aufgabe im Claude-Projekt «Market» über dein Claude-Abo. Ein API-Schlüssel ist dafür nicht nötig, die Suche zählt aber zum Nutzungslimit des Abos. Das Ergebnis speichert der Workflow **Analysten und News speichern** im Daten-Repository.
 
-1. Im Daten-Repository `marketapp-data` auf **Settings → Secrets and variables → Actions → New repository secret**.
-2. Name: `MARKET_WEB_ANALYSE_KEY`, Wert: dein Schlüssel aus der Claude Console (derselbe wie im Chat oder ein eigener).
-3. Speichern. Die erste Suche läuft beim nächsten Prüflauf. Wer nicht warten will: unter **Actions → Täglicher Prüflauf → Run workflow**.
+Durchsucht werden nicht jede Woche alle Titel, sondern nur die obersten 6 der Kauf- und der Verkaufsliste, Titel mit einem Signal und Titel, deren letzte Suche 4 Wochen oder älter ist. So hat jeder Titel spätestens nach 4 Wochen frische Daten. Anpassbar in `rules.json` unter `research` (`top`, `refreshDays`).
 
-Um Kosten zu sparen, durchsucht sie nicht jede Woche alle Titel, sondern nur die obersten 6 der Kauf- und der Verkaufsliste, Titel mit einem Signal und Titel, deren letzte Suche 4 Wochen oder älter ist. So hat jeder Titel spätestens nach 4 Wochen frische Daten. Anpassbar in `rules.json` unter `research` (`top`, `refreshDays`, `model`).
-
-Ohne Secret wird die Suche einfach übersprungen; der Faktor ist dann neutral. Die geschätzten Kosten pro Suche stehen unten auf der Seite Rangliste.
+Fällt die Suche länger als 5 Wochen aus, ist der Faktor neutral. Das Datum der letzten Suche steht unten auf der Seite Rangliste.
 
 ## Im Alltag
 

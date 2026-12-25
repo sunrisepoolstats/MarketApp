@@ -3,7 +3,15 @@
 // Ergebnis: research/analysts.json im Daten-Repository, Punktwert −2 bis +2 pro Titel
 // (für den Faktor «Analysten und News» der Rangliste in der App).
 //
-// Aufruf: node app/check/research.mjs --data .
+// Die Suche läuft als geplante Aufgabe im Claude-Projekt, ohne API-Schlüssel:
+//   node check/research.mjs --data ../marketapp-data --plan
+//     gibt die Titel dieser Woche mit fertigem Suchauftrag als JSON aus. Ist die letzte Suche jünger
+//     als MAX_AGE_DAYS (Standard 4), ist die Liste leer. FORCE=1 plant trotzdem.
+//   node app/check/research.mjs --data . --apply ergebnis.json
+//     prüft das Ergebnis und schreibt research/analysts.json. Format:
+//     { "date": "JJJJ-MM-TT", "model": "…", "items": { "KÜRZEL": { score, analysts, news, summary, sources } } }
+//
+// Reserve über den API-Schlüssel: node app/check/research.mjs --data .
 // Braucht ANTHROPIC_API_KEY. Ohne Schlüssel oder wenn die letzte Suche jünger als
 // MAX_AGE_DAYS (Standard 6.5) ist, passiert nichts. FORCE=1 sucht trotzdem.
 
@@ -56,6 +64,12 @@ export function parseResult(text) {
     } catch {}
   }
   if (!obj) throw new Error('Keine gültige Antwort (JSON fehlt)');
+  return cleanResult(obj);
+}
+
+/** Ein Ergebnis prüfen und auf die gespeicherten Felder kürzen. */
+export function cleanResult(obj) {
+  if (obj?.score == null || obj.score === '') throw new Error('Punktwert fehlt');
   const score = Math.max(-2, Math.min(2, Math.round(Number(obj.score))));
   if (Number.isNaN(score)) throw new Error('Punktwert fehlt');
   const s = (x, n) => String(x ?? '').trim().slice(0, n);
@@ -141,7 +155,8 @@ export function estimateUsd(model, u) {
   return (u.input * pi + u.output * po) / 1e6 + u.searches * SEARCH_USD;
 }
 
-export async function runResearch({ dataDir, client, today = new Date().toISOString().slice(0, 10), force = false, maxAgeDays = 6.5, concurrency = 3, log = console.log }) {
+/** Daten lesen und die Titel dieser Woche wählen. Gibt { skipped: true, prev } zurück, wenn die letzte Suche noch aktuell ist. */
+async function prepare({ dataDir, today, force, maxAgeDays, log }) {
   const read = async (f, fb) => {
     try {
       return JSON.parse(await readFile(join(dataDir, f), 'utf8'));
@@ -152,10 +167,9 @@ export async function runResearch({ dataDir, client, today = new Date().toISOStr
   const prev = await read('research/analysts.json', { items: {} });
   if (!force && prev.updatedAt && (Date.parse(today) - Date.parse(prev.updatedAt.slice(0, 10))) / 86400000 < maxAgeDays) {
     log(`Websuche: letzte Suche vom ${prev.updatedAt.slice(0, 10)}, noch aktuell. Nichts zu tun.`);
-    return { skipped: true };
+    return { skipped: true, prev };
   }
   const [depot, watchlist, prices, rules, signals, journal, state] = await Promise.all([read('depot.json', { positions: [] }), read('watchlist.json', { items: [] }), read('prices/latest.json', { quotes: {}, fx: {} }), read('rules.json', {}), read('signals.json', { items: [] }), read('journal.json', { entries: [] }), read('state.json', {})]);
-  const model = rules?.research?.model || DEFAULT_MODEL;
   const allTitles = titlesFor(depot, watchlist, prices);
   let ranking = null;
   try {
@@ -166,6 +180,59 @@ export async function runResearch({ dataDir, client, today = new Date().toISOStr
   const chosen = ranking || !allTitles.length ? selectTitles(allTitles, { ranking, signals, prev, today, top: rules?.research?.top ?? 6, refreshDays: rules?.research?.refreshDays ?? 28 }) : allTitles.map((t) => ({ symbol: t.symbol, why: 'alle' }));
   const titles = allTitles.filter((t) => chosen.some((c) => c.symbol === t.symbol));
   log(`Websuche: ${titles.length} von ${allTitles.length} Titeln diese Woche: ${chosen.map((c) => `${c.symbol} (${c.why})`).join(', ')}.`);
+  return { prev, rules, allTitles, titles };
+}
+
+async function save(dataDir, out, allTitles) {
+  // Titel, die nicht mehr im Depot oder auf der Watchlist sind, entfernen
+  for (const k of Object.keys(out.items)) if (!allTitles.some((t) => t.symbol === k)) delete out.items[k];
+  await mkdir(join(dataDir, 'research'), { recursive: true });
+  await writeFile(join(dataDir, 'research/analysts.json'), JSON.stringify(out, null, 2) + '\n');
+}
+
+/** Suchaufträge dieser Woche für die geplante Aufgabe im Claude-Projekt. */
+export async function planResearch({ dataDir, today = new Date().toISOString().slice(0, 10), force = false, maxAgeDays = 4, log = console.error }) {
+  const p = await prepare({ dataDir, today, force, maxAgeDays, log });
+  if (p.skipped) return { date: today, skipped: true, lastSearch: p.prev.updatedAt.slice(0, 10), titles: [] };
+  return { date: today, system: SYSTEM, titles: p.titles.map((t) => ({ symbol: t.symbol, prompt: prompt(t, today) })) };
+}
+
+/** Ergebnis der geplanten Aufgabe prüfen und speichern. Ohne einen einzigen gültigen Titel bleibt die Datei unverändert. */
+export async function applyResearch({ dataDir, input, now = new Date().toISOString().slice(0, 10), log = console.log }) {
+  const { date } = input || {};
+  const age = (Date.parse(now) - Date.parse(date)) / 86400000;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !(age >= -1 && age <= 3)) throw new Error(`Datum ungültig oder älter als 3 Tage: ${date}`);
+  const { prev, allTitles, titles } = await prepare({ dataDir, today: date, force: true, log });
+  const given = input.items && typeof input.items === 'object' ? input.items : {};
+  const items = { ...(prev.items || {}) };
+  const errors = [];
+  const searched = [];
+  for (const [symbol, raw] of Object.entries(given)) {
+    if (!allTitles.some((t) => t.symbol === symbol)) {
+      errors.push(`${symbol}: nicht im Depot oder auf der Watchlist`);
+      continue;
+    }
+    try {
+      items[symbol] = { ...cleanResult(raw), asOf: date };
+      searched.push(symbol);
+      log(`${symbol}: ${items[symbol].score > 0 ? '+' : ''}${items[symbol].score} · ${items[symbol].summary}`);
+    } catch (e) {
+      errors.push(`${symbol}: ${e.message}`);
+    }
+  }
+  for (const t of titles) if (!(t.symbol in given)) errors.push(`${t.symbol}: kein Ergebnis`);
+  if (!searched.length) throw new Error(`Kein gültiges Ergebnis: ${errors.join('; ')}`);
+  const out = { updatedAt: new Date(`${date}T12:00:00Z`).toISOString(), model: String(input.model || 'claude').slice(0, 60), costUsd: null, usage: null, searched, errors, items };
+  await save(dataDir, out, allTitles);
+  log(`Websuche: ${searched.length} Titel gespeichert${errors.length ? `, Fehler: ${errors.join('; ')}` : ''}.`);
+  return out;
+}
+
+export async function runResearch({ dataDir, client, today = new Date().toISOString().slice(0, 10), force = false, maxAgeDays = 6.5, concurrency = 3, log = console.log }) {
+  const p = await prepare({ dataDir, today, force, maxAgeDays, log });
+  if (p.skipped) return { skipped: true };
+  const { prev, rules, allTitles, titles } = p;
+  const model = rules?.research?.model || DEFAULT_MODEL;
   const items = { ...(prev.items || {}) };
   const total = { input: 0, output: 0, searches: 0 };
   const errors = [];
@@ -186,12 +253,9 @@ export async function runResearch({ dataDir, client, today = new Date().toISOStr
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, titles.length) }, worker));
-  // Titel, die nicht mehr im Depot oder auf der Watchlist sind, entfernen
-  for (const k of Object.keys(items)) if (!allTitles.some((t) => t.symbol === k)) delete items[k];
   const costUsd = Math.round(estimateUsd(model, total) * 100) / 100;
   const out = { updatedAt: new Date(`${today}T12:00:00Z`).toISOString(), model, costUsd, usage: total, searched: titles.map((t) => t.symbol), errors, items };
-  await mkdir(join(dataDir, 'research'), { recursive: true });
-  await writeFile(join(dataDir, 'research/analysts.json'), JSON.stringify(out, null, 2) + '\n');
+  await save(dataDir, out, allTitles);
   log(`Websuche: ${titles.length - errors.length} von ${titles.length} Titeln, ${total.searches} Suchen, geschätzte Kosten USD ${costUsd.toFixed(2)}.`);
   return out;
 }
@@ -203,6 +267,14 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     return i > 0 ? process.argv[i + 1] : null;
   };
   const dataDir = arg('--data') || '.';
+  if (process.argv.includes('--plan')) {
+    console.log(JSON.stringify(await planResearch({ dataDir, force: process.env.FORCE === '1', maxAgeDays: Number(process.env.MAX_AGE_DAYS || 4) }), null, 2));
+    process.exit(0);
+  }
+  if (process.argv.includes('--apply')) {
+    await applyResearch({ dataDir, input: JSON.parse(await readFile(arg('--apply'), 'utf8')) });
+    process.exit(0);
+  }
   if (!process.env.ANTHROPIC_API_KEY) {
     console.log('Websuche: kein ANTHROPIC_API_KEY als Secret hinterlegt, wird übersprungen.');
     process.exit(0);
