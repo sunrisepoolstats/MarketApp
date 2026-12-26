@@ -2,14 +2,18 @@ import { store, newId, todayIso } from './store.js';
 import { loadSettings, saveSettings, clearSettings, Repo } from './github.js';
 import { esc, num, chf, pct, cls, date, dateTime, toast, modal, formData, busy } from './ui.js';
 import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filterPositions, groupTotals, fillStartPrices, withStart, basisMap, applyDividend, dividendStats } from './engine/portfolio.js';
-import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps, appliesTo, applySnoozes } from './engine/rules.js';
+import { RULE_TYPES, GROUPS, ACTION_LABELS, LEVELS, signalLevel, describeRule, validateRule, parseSteps, appliesTo, applySnoozes, addMonths, buysInMonth } from './engine/rules.js';
 import { viewChat, viewChatSettings, loadClaudeSettings, saveClaudeSettings, startPositionChat, thesisCheckPrompt, THESIS_VERDICTS } from './chat.js';
 import { showTransfer, scanTransfer } from './transfer.js';
 import { rank, weightsOf, RANK_FACTORS, DEFAULT_WEIGHTS } from './engine/ranking.js';
 
 const main = document.getElementById('main');
 const ROUTES = {
-  '': viewOverview,
+  '': viewStart,
+  signale: viewSignals,
+  geld: viewMoney,
+  thesen: viewTheses,
+  mehr: viewMore,
   watchlist: viewWatchlist,
   rangliste: viewRanking,
   depots: viewDepots,
@@ -20,14 +24,28 @@ const ROUTES = {
   einstellungen: viewSettings,
 };
 
-window.addEventListener('hashchange', render);
-// «Später» bei einem Signal (auch in Dialogen)
+// Welcher Menüpunkt zu einer Seite gehört
+const NAV = { rangliste: 'rangliste', watchlist: 'rangliste', signale: 'signale', depots: 'depots', '': '' };
+
+window.addEventListener('hashchange', () => {
+  // «Zurück» auf dem Handy schliesst auch offene Fenster
+  document.querySelectorAll('dialog[open]').forEach((x) => x.close());
+  window.scrollTo(0, 0);
+  render();
+});
+// «Zurückstellen» und «Wieder anzeigen» bei einem Signal (auch in Dialogen)
 document.addEventListener('click', (e) => {
-  const b = e.target.closest?.('[data-snooze]');
+  const b = e.target.closest?.('[data-snooze], [data-unsnooze]');
   if (!b) return;
   e.preventDefault();
   e.stopPropagation();
-  openSnooze(JSON.parse(b.dataset.snooze), b.closest('dialog'));
+  if (b.dataset.snooze) return openSnooze(b.dataset.snooze, b.closest('dialog'));
+  const hit = findSignal(b.dataset.unsnooze);
+  if (hit)
+    saveSnooze(hit.item, hit.s, { mode: 'cancel', until: null, note: '' }, b).then(() => {
+      b.closest('dialog')?.close();
+      render();
+    }, () => {});
 });
 document.getElementById('reload').addEventListener('click', async () => {
   await loadData(true);
@@ -46,8 +64,8 @@ async function loadData(showToast = false) {
   try {
     await store.load();
     await ensureStartPrices();
-    // Seit dem Prüflauf ausgeblendete Signale gleich berücksichtigen
-    if (store.data?.signals?.items) applySnoozes(store.data.signals.items, store.data.journal, todayIso());
+    // Seit dem Prüflauf zurückgestellte Signale gleich berücksichtigen
+    refreshSnoozes();
     if (showToast) toast('Daten neu geladen');
   } catch (e) {
     store.data = null;
@@ -93,10 +111,12 @@ function route() {
 
 function render() {
   const r = route();
-  document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === `#/${r}`));
+  document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === `#/${NAV[r] ?? 'mehr'}`));
+  const asOf = store.data?.prices?.asOf;
+  document.getElementById('asof').textContent = asOf ? `Kurse vom ${new Date(asOf).toLocaleDateString('de-CH', { day: 'numeric', month: 'numeric' })}` : '';
   if (!store.configured() && r !== 'einstellungen') return viewWelcome();
   if (!store.data && r !== 'einstellungen') return viewError();
-  (ROUTES[r] || viewOverview)();
+  (ROUTES[r] || viewStart)();
 }
 
 function viewWelcome() {
@@ -171,17 +191,6 @@ function viewLabel(v) {
   return 'Alle Depots';
 }
 
-function viewOptions(current) {
-  const opt = (v, label) => `<option value="${esc(JSON.stringify(v))}" ${JSON.stringify(v) === JSON.stringify(current) ? 'selected' : ''}>${esc(label)}</option>`;
-  const uniq = (k) => [...new Set(depots().map((x) => x[k] || ''))].sort((a, b) => a.localeCompare(b));
-  return [
-    opt({ by: 'all' }, 'Alle Depots'),
-    `<optgroup label="Depot">${depots().map((x) => opt({ by: 'depot', value: x.id }, x.name)).join('')}</optgroup>`,
-    `<optgroup label="Bank">${uniq('bank').map((b) => opt({ by: 'bank', value: b }, b || '(ohne Angabe)')).join('')}</optgroup>`,
-    `<optgroup label="Zweck / Strategie">${uniq('purpose').map((b) => opt({ by: 'purpose', value: b }, b || '(ohne Angabe)')).join('')}</optgroup>`,
-  ].join('');
-}
-
 function depotSelect(name, selected, { required = true } = {}) {
   return `<select name="${name}" ${required ? 'required' : ''}>${depots().map((x) => `<option value="${esc(x.id)}" ${x.id === selected ? 'selected' : ''}>${esc(x.name)}${x.bank ? ` · ${esc(x.bank)}` : ''}</option>`).join('')}</select>`;
 }
@@ -190,64 +199,270 @@ function findPos(key) {
   return store.data.depot.positions.find((p) => posKey(p) === key) || null;
 }
 
+// ---------- Signale: Dringlichkeit, Liste, Zurückstellen ----------
+
+/** Depots, die zur Ansicht gehören. */
+function viewDepots_(view = getView()) {
+  return depots().filter((x) => view.by === 'all' || (view.by === 'depot' ? x.id === view.value : (x[view.by] || '') === view.value));
+}
+
+/** Depotauswahl als Knöpfe. Bank und Zweck wählt man auf der Depot-Seite; sie erscheinen dann als eigener Knopf. */
+function viewChips() {
+  if (!multiDepot()) return '';
+  const cur = getView();
+  const chip = (v, label) => `<button type="button" class="${JSON.stringify(v) === JSON.stringify(cur) ? 'on' : ''}" aria-pressed="${JSON.stringify(v) === JSON.stringify(cur)}" data-setview="${esc(JSON.stringify(v))}">${esc(label)}</button>`;
+  return `<div class="seg" role="group" aria-label="Ansicht">${chip({ by: 'all' }, 'Alle')}${depots().map((x) => chip({ by: 'depot', value: x.id }, x.name)).join('')}${cur.by === 'bank' || cur.by === 'purpose' ? chip(cur, viewLabel(cur)) : ''}</div>`;
+}
+
+/** Alle Signale der Ansicht einzeln, mit Dringlichkeit. Watchlist-Titel zählen zu ihrem Ziel-Depot. */
+function signalRows(view = getView()) {
+  const inView = new Set(viewDepots_(view).map((x) => x.id));
+  const rows = [];
+  for (const item of store.data.signals?.items || []) {
+    const depotId = item.depotId || item.targetDepotId || null;
+    if (view.by !== 'all' && !(depotId ? inView.has(depotId) : item.kind !== 'watch' && store.data.depot.positions.some((p) => p.symbol === item.symbol && inView.has(p.depotId)))) continue;
+    for (const s of item.signals || []) rows.push({ item, s, depotId, level: signalLevel(s, store.data.rules.rules) });
+  }
+  const order = (r) => (r.s.state === 'queued' ? 0 : r.s.state === 'triggered' ? 1 : 2);
+  return rows.sort((a, b) => order(a) - order(b) || (b.s.score ?? 0) - (a.s.score ?? 0));
+}
+
+const LEVEL_ORDER = ['urgent', 'plan', 'watch', 'later'];
+
+function itemLevel(item) {
+  const have = new Set((item?.signals || []).map((s) => signalLevel(s, store.data.rules.rules)));
+  return LEVEL_ORDER.find((l) => have.has(l)) || null;
+}
+
 function statusChip(item) {
-  const st = item?.status || 'none';
   if (item?.noPrice) return '<span class="chip warn">kein Kurs</span>';
-  return `<span class="chip st-${st}">${esc(STATUS_LABELS[st])}</span>`;
+  const l = itemLevel(item);
+  return l ? `<span class="chip lv-${l}">${esc(LEVELS[l].label)}</span>` : '<span class="chip st-none">nichts tun</span>';
 }
 
+const shortName = (item) => (item.name && item.name.length <= 24 ? item.name : item.symbol);
+const VERBS = { kauf: 'kaufen', nachkauf: 'nachkaufen', verkauf: 'verkaufen', pruefen: 'prüfen' };
+
+/** Regeltext für die Anzeige: Kurse gerundet, Tranche separat. */
+function signalText(s, { short = false } = {}) {
+  let t = String(s.text || '').replace(/, Tranche [\d.]+ CHF/, '');
+  if (short) t = t.replace(/, Kurs [\d.]+, Rendite-Marke [\d.]+/, '');
+  return t.replace(/\d+\.\d{3,}/g, (x) => num(Number(x))).replace(/\d{4}-\d{2}-\d{2}/g, (x) => date(x));
+}
+
+/** Barbestand eines Depots und was nach der Reserve-Regel für Käufe frei ist. */
+function freeCash(depotId) {
+  const d = store.data;
+  const x = depots().find((y) => y.id === depotId);
+  if (x?.cashChf == null) return null;
+  const rule = d.rules.rules.find((r) => r.enabled && r.type === 'cash_reserve' && (!r.scope?.depotIds?.length || r.scope.depotIds.includes(depotId)));
+  if (!rule) return { cash: x.cashChf, reserve: null, free: Math.max(x.cashChf, 0) };
+  const v = valuate(d.depot.positions.filter((p) => p.depotId === depotId), d.prices.quotes, d.prices.fx, d.depot.depots);
+  const reserve = (Number(rule.params.pct) / 100) * (v.totalChf + Math.max(x.cashChf, 0));
+  return { cash: x.cashChf, pct: rule.params.pct, reserve, free: Math.max(x.cashChf - reserve, 0) };
+}
+
+function trancheText(s, depotId) {
+  const tr = /Tranche ([\d.]+) CHF/.exec(s.text || '');
+  if (s.action !== 'kauf' && s.action !== 'nachkauf') return '';
+  const c = freeCash(depotId);
+  const parts = [];
+  if (tr) parts.push(`Vorschlag: CHF ${chf(Number(tr[1]))}`);
+  if (c) parts.push(`frei in ${depotName(depotId)}: CHF ${chf(c.free)}${c.reserve != null ? ' (nach Reserve)' : ''}`);
+  return parts.join(', ');
+}
+
+/** Warum ein Signal nur zum Beobachten ist. */
+function watchReason(s) {
+  if (s.state === 'queued') return s.queued || 'Warteliste';
+  if (s.blockedBy) return `Gesperrt: ${s.blockedBy}`;
+  return '';
+}
+
+function laterText(s) {
+  let t;
+  if (s.snoozeMode === 'end') t = 'bis das Signal endet und neu entsteht';
+  else if (s.snoozeMode === 'stronger') t = `bis der Kurs auf ${num(s.snoozeTarget)} fällt, spätestens bis ${date(s.snoozedUntil)}`;
+  else t = `bis ${date(s.snoozedUntil)}`;
+  return `${t}${s.snoozeNote ? ` · «${s.snoozeNote}»` : ''}`;
+}
+
+const canSnooze = (s) => s.state === 'triggered' || s.state === 'queued';
+const snoozeButton = (s) => (canSnooze(s) ? `<button type="button" class="btn small" data-snooze="${esc(s.key)}">Zurückstellen</button>` : '');
+const unsnoozeButton = (s) => (s.state === 'snoozed' ? `<button type="button" class="btn small" data-unsnooze="${esc(s.key)}">Wieder anzeigen</button>` : '');
+
+/** Signale eines Titels im Detailfenster. */
 function signalList(item) {
-  const list = (item?.signals || []).filter((s) => s.state !== 'snoozed');
-  const hidden = (item?.signals || []).filter((s) => s.state === 'snoozed');
-  const hiddenNote = hidden.length ? `<p class="muted small">Ausgeblendet: ${hidden.map((s) => `${esc(ACTION_LABELS[s.action] || s.action)} bis ${date(s.snoozedUntil)}`).join(', ')}</p>` : '';
-  if (!list.length) return `<p class="muted">Keine Regel in der Nähe der Auslöseschwelle.</p>${hiddenNote}`;
-  return `<ul class="signals">${list
-    .map(
-      (s) => `<li class="${s.state === 'triggered' && !s.blockedBy ? 'trig' : 'near'}">
-        <strong>${esc(ACTION_LABELS[s.action] || s.action)}</strong> · ${esc(s.text)}
-        ${s.blockedBy ? `<br><span class="muted">Gesperrt: ${esc(s.blockedBy)}</span>` : ''}
-        ${s.queued ? `<br><span class="muted">${esc(s.queued)}</span>` : ''}
+  const list = item?.signals || [];
+  if (!list.length) return '<p class="muted">Keine Regel in der Nähe der Auslöseschwelle.</p>';
+  return `<div class="siglist">${list
+    .map((s) => {
+      const l = signalLevel(s, store.data.rules.rules);
+      return `<div class="sig lv-${l}"><strong>${esc(LEVELS[l].label)} · ${esc(ACTION_LABELS[s.action] || s.action)}</strong><br>${esc(signalText(s))}
+        ${watchReason(s) ? `<br><span class="muted">${esc(watchReason(s))}</span>` : ''}
+        ${s.strongerId ? '<br><span class="muted">Stärker geworden, seit du es zurückgestellt hast.</span>' : ''}
         ${s.cash ? `<br><span class="${/reicht nicht|kein freier/.test(s.cash) ? 'neg' : 'muted'}">${esc(s.cash)}</span>` : ''}
-        ${s.state === 'near' ? '<span class="muted"> (in der Nähe)</span>' : ''}
-        ${s.state === 'triggered' || s.state === 'queued' ? `<br><button type="button" class="btn small" title="Signal bewusst nicht umsetzen und eine Zeit lang ausblenden" data-snooze="${esc(JSON.stringify({ key: s.key, ruleId: s.ruleId, action: s.action, text: s.text, symbol: item.symbol, depotId: item.depotId || null }))}">Erledigt / Später</button>` : ''}
-      </li>`,
-    )
-    .join('')}</ul>${hiddenNote}`;
+        ${s.state === 'snoozed' ? `<br><span class="muted">Zurückgestellt ${esc(laterText(s))}</span>` : ''}
+        ${canSnooze(s) || s.state === 'snoozed' ? `<div class="btns">${snoozeButton(s)}${unsnoozeButton(s)}</div>` : ''}</div>`;
+    })
+    .join('')}</div>`;
 }
 
-const SNOOZE_REASONS = { skip: 'Bewusst nicht umgesetzt', money: 'Kein Geld frei', later: 'Später nochmals ansehen', done: 'Schon erledigt (z.B. Kauf nicht erfasst)' };
+function findSignal(key) {
+  for (const item of store.data.signals?.items || []) for (const s of item.signals || []) if (s.key === key) return { item, s };
+  return null;
+}
 
-/** Signal ausblenden: Journal-Eintrag «signal_snooze», gilt bis zum gewählten Datum. */
-function openSnooze(sig, parentDialog) {
-  const until0 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+/** Frisch zurückgestellte oder wieder angezeigte Signale ohne neuen Prüflauf berücksichtigen. */
+function refreshSnoozes() {
+  const d = store.data;
+  if (!d?.signals?.items) return;
+  for (const it of d.signals.items)
+    for (const s of it.signals || [])
+      if (s.state === 'snoozed') {
+        s.state = s.queued ? 'queued' : 'triggered';
+        for (const k of ['snoozeId', 'snoozeMode', 'snoozedUntil', 'snoozeTarget', 'snoozeNote']) delete s[k];
+      }
+  applySnoozes(d.signals.items, d.journal, todayIso(), { quotes: d.prices?.quotes, snoozes: d.state?.snoozes });
+}
+
+const addDays = (n) => {
+  const d = new Date(`${todayIso()}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+const STRONGER_MAX_DAYS = 60;
+const URGENT_MAX_DAYS = 7;
+
+/** Ab welchem Kurs die Kaufregel nicht mehr gilt (nur Zukauf im Aufwärtstrend), sonst null. */
+function ruleFloor(s, q) {
+  const rule = store.data.rules.rules.find((r) => r.id === s.ruleId);
+  if (rule?.type !== 'trend_pullback' || !q) return null;
+  return Math.max(q.sma200 || 0, q.high52w ? q.high52w * (1 - Number(rule.params.maxPct) / 100) : 0) || null;
+}
+
+function openSnooze(key, parentDialog) {
+  const hit = findSignal(key);
+  if (!hit) return;
+  const { item, s } = hit;
+  const rules = store.data.rules.rules;
+  const urgent = signalLevel(s, rules) === 'urgent';
+  const q = store.data.prices.quotes?.[item.symbol];
+  const upward = s.ruleType === 'ma_cross' || (s.ruleType === 'price_level' && rules.find((r) => r.id === s.ruleId)?.params?.direction === 'above');
+  const stronger = (s.action === 'kauf' || s.action === 'nachkauf') && q?.close > 0 && !upward;
+  const opt = (mode, on, title, body) => `<label class="opt"><input type="radio" name="mode" value="${mode}" ${on ? 'checked' : ''}><span><strong>${title}</strong>${body}</span></label>`;
   const dlg = modal(`
-    <h2>${esc(sig.symbol)}: Signal ausblenden</h2>
-    <p><strong>${esc(ACTION_LABELS[sig.action] || sig.action)}</strong> · ${esc(sig.text)}</p>
+    <h2>${esc(shortName(item))} zurückstellen</h2>
+    <p class="muted">${esc(ACTION_LABELS[s.action] || s.action)}: ${esc(signalText(s, { short: true }))}${q?.close ? ` · Kurs ${num(q.close)} ${esc(q.currency || '')}` : ''}</p>
     <form class="form">
-      <div class="grid2">
-        <label>Grund<select name="reason">${Object.entries(SNOOZE_REASONS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
-        <label>Ausblenden bis<input name="until" type="date" required value="${until0}"></label>
-      </div>
-      <label>Notiz<input name="note" placeholder="optional"></label>
-      <p class="muted small">Das Signal erscheint bis zu diesem Datum nicht mehr und wird nicht gepusht. Der Eintrag steht im Journal. Wurde der Kauf schon gemacht, erfasse besser den Trade.</p>
-      <p class="row-between"><span></span><button class="btn primary">Ausblenden</button></p>
+      ${stronger ? opt('stronger', true, 'Wieder melden, wenn es stärker wird', `<span class="sub">Der Kurs fällt nochmals um <select name="drop" aria-label="Rückgang in Prozent">${[3, 5, 10, 15].map((x) => `<option value="${x}" ${x === 5 ? 'selected' : ''}>${x} %</option>`).join('')}</select> auf rund <b id="starget"></b>, und deine Kaufregel gilt dann noch.</span><span class="sub neg" id="sfloor" hidden></span><span class="sub">Spätestens nach ${STRONGER_MAX_DAYS} Tagen erscheint es wieder.</span>`) : ''}
+      ${opt('date', !stronger, 'Wieder melden am', `<span class="sub"><input name="until" type="date" min="${addDays(1)}" ${urgent ? `max="${addDays(URGENT_MAX_DAYS)}"` : ''} value="${addDays(urgent ? URGENT_MAX_DAYS : 30)}"></span>${urgent ? `<span class="sub">Dringende Signale ruhen höchstens ${URGENT_MAX_DAYS} Tage.</span>` : ''}`)}
+      ${urgent ? '' : opt('end', false, 'Nicht umsetzen', '<span class="sub">Still, bis das Signal endet und später neu entsteht.</span>')}
+      <label>Notiz<input name="note" placeholder="freiwillig, z.B. Zahlen im Februar abwarten"></label>
+      <p class="muted small">Hast du schon gehandelt? Dann erfasse besser den Trade.</p>
+      <p class="row-between"><button type="button" class="btn" data-close>Abbrechen</button><button class="btn primary">Speichern</button></p>
     </form>`);
   const form = dlg.querySelector('form');
+  const target = () => Math.round(q.close * (1 - Number(form.elements.drop.value) / 100) * 10000) / 10000;
+  if (stronger) {
+    const show = () => {
+      dlg.querySelector('#starget').textContent = `${num(target())} ${q.currency || ''}`;
+      const floor = ruleFloor(s, q);
+      const w = dlg.querySelector('#sfloor');
+      w.hidden = !(floor && target() < floor);
+      if (!w.hidden) w.textContent = `Achtung: Unter ${num(floor)} gilt diese Regel nicht mehr, dann käme keine Meldung. Wähle einen kleineren Rückgang oder ein Datum.`;
+    };
+    form.elements.drop.onchange = () => {
+      form.elements.mode.value = 'stronger';
+      show();
+    };
+    show();
+  }
+  form.elements.until.onchange = () => (form.elements.mode.value = 'date');
   form.onsubmit = (e) => {
     e.preventDefault();
     const f = formData(form);
-    busy(form.querySelector('.primary'), () =>
-      store.mutate((data) => {
-        data.journal.entries.push({ id: newId('j'), kind: 'signal_snooze', date: todayIso(), at: new Date().toISOString(), key: sig.key, ruleId: sig.ruleId, action: sig.action, text: sig.text, symbol: sig.symbol, depotId: sig.depotId, until: f.until, reason: f.reason, note: f.note || '' });
-      }, `Signal ausgeblendet: ${sig.symbol}`),
-    ).then(() => {
-      if (store.data?.signals?.items) applySnoozes(store.data.signals.items, store.data.journal, todayIso());
+    if (f.mode === 'date' && !(f.until > todayIso())) return toast('Bitte ein Datum ab morgen wählen.', 'err');
+    if (f.mode === 'date' && urgent && f.until > addDays(URGENT_MAX_DAYS)) return toast(`Dringende Signale ruhen höchstens ${URGENT_MAX_DAYS} Tage.`, 'err');
+    const entry = { mode: f.mode, until: f.mode === 'date' ? f.until : f.mode === 'stronger' ? addDays(STRONGER_MAX_DAYS) : null, note: f.note || '' };
+    if (f.mode === 'stronger') Object.assign(entry, { price: q.close, dropPct: Number(f.drop), target: target() });
+    saveSnooze(item, s, entry, form.querySelector('.primary')).then(() => {
       dlg.close();
       parentDialog?.close?.();
-      toast(`Ausgeblendet bis ${date(f.until)}`);
+      toast('Zurückgestellt');
       render();
     }, () => {});
   };
+}
+
+function saveSnooze(item, s, entry, button) {
+  return busy(button, () =>
+    store.mutate((data) => {
+      data.journal.entries.push({ id: newId('j'), kind: 'signal_snooze', date: todayIso(), at: new Date().toISOString(), key: s.key, ruleId: s.ruleId, action: s.action, text: s.text, symbol: item.symbol, depotId: item.depotId || null, ...entry });
+    }, `Signal ${entry.mode === 'cancel' ? 'wieder angezeigt' : 'zurückgestellt'}: ${item.symbol}`),
+  ).then(refreshSnoozes);
+}
+
+/** Text eines Journal-Eintrags «signal_snooze» (ältere Einträge haben reason statt mode). */
+function snoozeSummary(e) {
+  if (e.mode === 'cancel') return 'wieder angezeigt';
+  if (e.mode === 'end') return 'nicht umgesetzt, still bis das Signal neu entsteht';
+  if (e.mode === 'stronger') return `zurückgestellt, bis der Kurs auf ${num(e.target)} fällt (−${e.dropPct} %), spätestens bis ${date(e.until)}`;
+  return `zurückgestellt bis ${date(e.until)}${e.reason ? `: ${SNOOZE_REASONS[e.reason] || e.reason}` : ''}`;
+}
+const SNOOZE_REASONS = { skip: 'Bewusst nicht umgesetzt', money: 'Kein Geld frei', later: 'Später nochmals ansehen', done: 'Schon erledigt' };
+
+function openItem(row) {
+  if (row.item.kind === 'watch') openWatch(row.item.symbol);
+  else openPosition(`${row.item.depotId || store.data.depot.positions.find((p) => p.symbol === row.item.symbol)?.depotId}/${row.item.symbol}`);
+}
+
+function viewSignals() {
+  const d = store.data;
+  const rows = signalRows();
+  const by = (l) => rows.filter((r) => r.level === l);
+  const depotChip = (r) => (multiDepot() && r.depotId ? `<span class="chip">${esc(depotName(r.depotId))}</span>` : '') + (r.item.kind === 'watch' ? '<span class="chip">Watchlist</span>' : '');
+  const head = (l) => `<h2 class="lvhead"><span class="dot lv-${l}"></span>${LEVELS[l].label} <small>${LEVELS[l].hint}</small></h2>`;
+  const card = (r) => {
+    const { s, item } = r;
+    const main_ = s.action === 'pruefen'
+      ? s.ruleType === 'thesis_review' ? `<button class="btn small primary" data-tdone="${esc(`${item.depotId}/${item.symbol}`)}">Thesen-Check abschliessen</button>` : ''
+      : `<button class="btn small primary" data-trade="${esc(item.symbol)}" data-depot="${esc(r.depotId || '')}">Trade erfassen</button>`;
+    return `<article class="sigcard lv-${r.level}">
+      <header><button type="button" class="linklike" data-open="${rows.indexOf(r)}"><strong>${esc(shortName(item))} ${VERBS[s.action] || ''}</strong></button> ${depotChip(r)}</header>
+      <p>${esc(signalText(s))}</p>
+      ${trancheText(s, r.depotId) ? `<p class="muted small">${esc(trancheText(s, r.depotId))}</p>` : ''}
+      ${s.strongerId ? '<p class="small"><strong>Stärker geworden</strong>, seit du es zurückgestellt hast.</p>' : ''}
+      <div class="btns">${main_}${snoozeButton(s)}</div></article>`;
+  };
+  const line = (r) => `<button type="button" class="sigline" data-open="${rows.indexOf(r)}"><strong>${esc(shortName(r.item))}</strong> ${depotChip(r)}<br><small class="muted">${esc(signalText(r.s, { short: true }))}${watchReason(r.s) ? ` · ${esc(watchReason(r.s))}` : ''}</small></button>`;
+  const later = (r) => `<div class="sigline later"><div><strong>${esc(shortName(r.item))}</strong> ${depotChip(r)}<br><small class="muted">${esc(ACTION_LABELS[r.s.action] || '')} zurückgestellt ${esc(laterText(r.s))}</small></div>${unsnoozeButton(r.s)}</div>`;
+  const notes = d.signals?.depotNotes || [];
+  main.innerHTML = `
+    ${viewChips()}
+    ${!d.signals ? '<p class="note">Der tägliche Prüflauf hat noch nicht stattgefunden. Signale erscheinen nach dem ersten Lauf.</p>' : ''}
+    ${rulesChangedSinceRun() ? '<p class="note">Du hast Regeln geändert. Die Änderungen gelten ab dem nächsten Prüflauf.</p>' : ''}
+    ${['urgent', 'plan'].map((l) => `${head(l)}${by(l).length ? `<div class="sigcards">${by(l).map(card).join('')}</div>` : '<p class="muted none">Nichts offen.</p>'}`).join('')}
+    ${head('watch')}${by('watch').length ? by('watch').map(line).join('') : '<p class="muted none">Kein Titel in der Nähe einer Regel.</p>'}
+    ${by('later').length ? head('later') + by('later').map(later).join('') : ''}
+    ${notes.length ? `<details class="more"><summary>Hinweise zu Budgets und Sperren (${notes.length})</summary><ul>${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></details>` : ''}
+    ${d.signals ? `<p class="muted small">Stand: Prüflauf vom ${dateTime(d.signals.runAt)}. Zurückstellen wirkt sofort, die Warteliste rückt mit dem nächsten Prüflauf nach.</p>` : ''}`;
+  bindCommon();
+  main.querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => openItem(rows[Number(b.dataset.open)])));
+  main.querySelectorAll('[data-tdone]').forEach((b) => (b.onclick = () => openThesisDone(b.dataset.tdone)));
+}
+
+/** Knöpfe, die auf mehreren Seiten vorkommen. */
+function bindCommon() {
+  const v = getView();
+  const defaultDepot = v.by === 'depot' ? v.value : null;
+  main.querySelectorAll('[data-setview]').forEach((b) => (b.onclick = () => {
+    setView(JSON.parse(b.dataset.setview));
+    render();
+  }));
+  main.querySelectorAll('[data-trade]').forEach((b) => (b.onclick = () => openTradeForm(b.dataset.trade || null, b.dataset.depot || defaultDepot)));
+  main.querySelectorAll('[data-pos]').forEach((el) => (el.onclick = () => openPosition(el.dataset.pos)));
+  main.querySelectorAll('[data-adddiv]').forEach((b) => (b.onclick = () => openDividendForm(defaultDepot)));
 }
 
 function rulesChangedSinceRun() {
@@ -264,71 +479,199 @@ function symbolsAll() {
   return [...s.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
 }
 
-// ---------- Übersicht ----------
+// ---------- Startseite ----------
 
-function viewOverview() {
+/** Käufe und Kaufbudget eines Depots im laufenden Monat (budget null = keine Regel). */
+function buyBudget(depotId) {
+  const rule = store.data.rules.rules.find((r) => r.enabled && r.type === 'buy_budget' && (!r.scope?.depotIds?.length || r.scope.depotIds.includes(depotId)));
+  return { bought: buysInMonth(store.data.journal, todayIso(), depotId), budget: rule ? Number(rule.params.count) : null };
+}
+
+/** Positionen mit Thesen-Check-Regel: nächster Termin, fehlende These. */
+function thesisRows(view = getView()) {
+  const today = todayIso();
+  const rows = [];
+  for (const p of filterPositions(store.data.depot, view)) {
+    const rule = store.data.rules.rules.find((r) => r.enabled && r.type === 'thesis_review' && appliesTo(r, p.symbol, p.depotId));
+    if (!rule) continue;
+    const last = p.thesisCheckedAt || p.startDate || null;
+    const missing = !String(p.thesis || '').trim();
+    const due = last ? addMonths(last, Number(rule.params.months)) : null;
+    rows.push({ p, missing, due, overdue: !missing && !!due && due <= today });
+  }
+  return rows.sort((a, b) => b.missing - a.missing || (a.due || '9').localeCompare(b.due || '9'));
+}
+
+function rankNow() {
+  const d = store.data;
+  return rank({ depot: d.depot, watchlist: d.watchlist, rules: d.rules, prices: d.prices, signals: d.signals, journal: d.journal, research: d.research, state: d.state, today: todayIso(), weights: weightsOf(d.rules) });
+}
+
+const monthName = () => new Date(`${todayIso()}T12:00:00`).toLocaleDateString('de-CH', { month: 'long' });
+const dayMonth = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('de-CH', { day: 'numeric', month: 'long' });
+
+function viewStart() {
   const d = store.data;
   const view = getView();
-  const positions = filterPositions(d.depot, view);
-  const v = valuate(positions, d.prices.quotes, d.prices.fx, d.depot.depots);
-  const sig = d.signals;
-  const rows = [...v.rows].sort((a, b) => (b.valueChf ?? 0) - (a.valueChf ?? 0));
-  const inView = new Set(positions.map(posKey));
-  const shown = (i) => view.by === 'all' || (i.kind === 'watch' ? false : inView.has(`${i.depotId || ''}/${i.symbol}`) || (!i.depotId && positions.some((p) => p.symbol === i.symbol)));
-  const triggered = (sig?.items || []).filter((i) => i.status === 'triggered' && shown(i));
-  const watching = (sig?.items || []).filter((i) => i.status === 'watch' && shown(i));
-  const multi = multiDepot();
-  const defaultDepot = view.by === 'depot' ? view.value : null;
-  const monthTrades = tradesInMonth(d.journal, todayIso());
-  const limitRule = d.rules.rules.find((r) => r.enabled && r.type === 'max_trades_month');
-  // Freier Betrag der Depots in dieser Ansicht
-  const viewDepots = d.depot.depots.filter((x) => view.by === 'all' || (view.by === 'depot' ? x.id === view.value : (x[view.by] || '') === view.value));
-  const cashKnown = viewDepots.filter((x) => x.cashChf != null);
-  const cash = cashKnown.reduce((a, x) => a + x.cashChf, 0);
-  const divs = dividendStats(d.journal, { depotIds: viewDepots.map((x) => x.id), today: todayIso() });
-  const pool = viewDepots.reduce((a, x) => a + (x.dividendPoolChf || 0), 0);
+  const inView = viewDepots_(view);
+  const ids = new Set(inView.map((x) => x.id));
+  const v = valuate(filterPositions(d.depot, view), d.prices.quotes, d.prices.fx, d.depot.depots);
+  const rows = signalRows(view);
+  const count = (l) => rows.filter((r) => r.level === l).length;
+  const todo = [...rows.filter((r) => r.level === 'urgent'), ...rows.filter((r) => r.level === 'plan')];
+  const later = rows.filter((r) => r.level === 'later');
+  const cnt = (l) => `<span class="${count(l) ? `lv-${l}` : 'zero'}"><b>${count(l)}</b>${LEVELS[l].label}</span>`;
+  const tile = (href, title, body, wide = false) => `<a class="tile ${wide ? 'wide' : ''}" href="#/${href}"><span class="tt">${title}</span>${body}</a>`;
+
+  const perDepot = inView.length > 1
+    ? inView.map((x) => {
+        const g = valuate(d.depot.positions.filter((p) => p.depotId === x.id), d.prices.quotes, d.prices.fx, d.depot.depots);
+        return g.rows.length ? `${esc(x.name)} ${pct(g.costTotalChf ? (g.pnlChf / g.costTotalChf) * 100 : null)}` : '';
+      }).filter(Boolean)
+    : (() => {
+        const top = [...v.rows].sort((a, b) => (b.valueChf ?? 0) - (a.valueChf ?? 0))[0];
+        return [`${v.rows.length} Titel`, top ? `Grösster: ${esc(top.symbol)} ${pct(top.weightPct, false)}` : ''].filter(Boolean);
+      })();
+
+  const buy = rankNow().buy.filter((x) => ids.has(x.depotId));
+  const wl = (d.watchlist.items || []).filter((w) => view.by === 'all' || ids.has(w.depotId)).length;
+
+  const cashDepots = inView.filter((x) => x.cashChf != null);
+  const cash = cashDepots.reduce((a, x) => a + x.cashChf, 0);
+  const shownCash = cashDepots.filter((x) => x.cashChf || cashDepots.length === 1);
+  const budgets = shownCash.map((x) => ({ x, ...buyBudget(x.id) })).filter((b) => b.budget != null);
+
+  const th = thesisRows(view);
+  const missing = th.filter((t) => t.missing).length;
+  const overdue = th.filter((t) => t.overdue).length;
+  const next = th.find((t) => !t.missing && !t.overdue && t.due);
+  const nextCount = next ? th.filter((t) => t.due === next.due && !t.missing).length : 0;
 
   main.innerHTML = `
-    ${
-      multi
-        ? `<section class="viewbar"><label>Ansicht <select id="view">${viewOptions(view)}</select></label>
-           <a class="small" href="#/depots">Depots verwalten und vergleichen</a></section>`
-        : ''
-    }
-    <section class="kpis">
-      <div class="kpi"><span>${multi && view.by !== 'all' ? esc(viewLabel(view)) : 'Depotwert'}</span><strong>CHF ${chf(v.totalChf)}</strong></div>
-      <div class="kpi"><span title="gegenüber Startkurs bzw. Einstand, je nach Depot">G/V seit Basis</span><strong class="${cls(v.pnlChf)}">CHF ${chf(v.pnlChf)}</strong><small class="${cls(v.pnlChf)}">${pct(v.costTotalChf ? (v.pnlChf / v.costTotalChf) * 100 : null)}</small></div>
-      ${cashKnown.length ? `<div class="kpi"><span title="Barbestand bzw. freier Investitionsbetrag${cashKnown.length < viewDepots.length ? ' (nicht bei allen Depots erfasst)' : ''}">Barbestand</span><strong class="${cash < 0 ? 'neg' : ''}">CHF ${chf(cash)}</strong><small class="muted">total inkl. Wertschriften CHF ${chf(v.totalChf + cash)}</small></div>` : ''}
-      ${divs.count || pool > 0 ? `<div class="kpi"><span title="Dividenden netto (nach Quellensteuer) laut Journal">Dividenden ${todayIso().slice(0, 4)}</span><strong>CHF ${chf(divs.yearChf)}</strong><small class="muted">zum Reinvestieren CHF ${chf(pool)}</small></div>` : ''}
-      <div class="kpi"><span>Trades diesen Monat</span><strong>${monthTrades}${limitRule ? ` / ${esc(limitRule.params.count)}` : ''}</strong></div>
-      <div class="kpi"><span>Letzter Prüflauf</span><strong class="small">${sig ? dateTime(sig.runAt) : 'noch keiner'}</strong></div>
-    </section>
-
-    ${!sig ? '<p class="note">Der tägliche Prüflauf hat noch nicht stattgefunden. Kurse und Signale erscheinen nach dem ersten Lauf (siehe Anleitung, Schritt 4).</p>' : ''}
-    ${rulesChangedSinceRun() ? '<p class="note">Du hast Regeln geändert. Die Änderungen gelten ab dem nächsten Prüflauf.</p>' : ''}
-    ${(sig?.depotNotes || []).map((n) => `<p class="note warn">${esc(n)}</p>`).join('')}
+    ${viewChips()}
+    ${!d.signals ? '<p class="note">Der tägliche Prüflauf hat noch nicht stattgefunden. Kurse und Signale erscheinen nach dem ersten Lauf (siehe Anleitung, Schritt 4).</p>' : ''}
     ${d.rules.rules.filter((r) => r.enabled).length === 0 ? '<p class="note">Noch keine aktiven Regeln. Lege deine Strategie unter <a href="#/regeln">Regeln</a> fest.</p>' : ''}
+    <div class="tiles">
+      ${tile('signale', 'Signale', `
+        <span class="cnt">${cnt('urgent')}${cnt('plan')}${cnt('watch')}</span>
+        ${todo.slice(0, 3).map((r) => `<span class="todo"><span class="dot lv-${r.level}"></span><span><strong>${esc(shortName(r.item))} ${VERBS[r.s.action] || ''}</strong> ${multiDepot() && r.depotId ? `<span class="chip">${esc(depotName(r.depotId))}</span>` : ''}<br><small class="muted">${esc(signalText(r.s, { short: true }))}</small></span></span>`).join('')}
+        ${todo.length > 3 ? `<small class="muted">und ${todo.length - 3} weitere</small>` : ''}
+        ${!todo.length && d.signals ? '<span class="todo"><span>Heute ist nichts zu tun.</span></span>' : ''}
+        ${later.length ? `<small class="muted">${later.length} zurückgestellt: ${esc(later.slice(0, 3).map((r) => r.item.symbol).join(', '))}${later.length > 3 ? ' …' : ''}</small>` : ''}`, true)}
+      ${tile('depots', 'Depots', `<span class="big">${chf(v.totalChf)}</span><small class="${cls(v.pnlChf)}"><b>${pct(v.costTotalChf ? (v.pnlChf / v.costTotalChf) * 100 : null)}</b> seit Start</small><small class="muted lines">${perDepot.join('<br>')}</small>`)}
+      ${tile('rangliste', 'Kaufideen', buy.length ? `<span class="big">${esc(buy[0].symbol)}</span><small class="muted">Platz 1 der Rangliste</small><small class="muted lines">${buy.slice(1, 3).map((x, i) => `${i + 2}. ${esc(shortName(x))}`).join('<br>')}<br>${wl} Titel auf der Watchlist</small>` : `<span class="big">–</span><small class="muted">keine Kaufkandidaten</small><small class="muted lines">${wl} Titel auf der Watchlist</small>`)}
+      ${tile('geld', 'Freies Geld', cashDepots.length ? `<span class="big ${cash < 0 ? 'neg' : ''}">${chf(cash)}</span>${shownCash.length > 1 ? `<small class="muted">${shownCash.map((x) => `${esc(x.name)} ${chf(x.cashChf)}`).join(' · ')}</small>` : '<small class="muted">CHF</small>'}${budgets.length ? `<small class="muted lines">Käufe im ${monthName()}:<br>${budgets.map((b) => `${esc(b.x.name)} ${b.bought} von ${b.budget}`).join(', ')}</small>` : ''}` : '<span class="big">–</span><small class="muted">nicht erfasst</small>')}
+      ${tile('thesen', 'Thesen und Termine', !th.length ? '<span class="big">–</span><small class="muted">keine Titel mit Thesen-Check</small>'
+        : overdue ? `<span class="big">${overdue} fällig</span><small class="muted">Thesen-Check jetzt machen</small>`
+        : missing ? `<span class="big">${missing} offen</span><small class="muted">Titel ohne These</small>`
+        : `<span class="big">${next ? dayMonth(next.due) : '–'}</span><small class="muted">nächster Thesen-Check</small><small class="muted lines">${nextCount} ${nextCount === 1 ? 'Titel' : 'Titel'}<br>nichts überfällig</small>`)}
+    </div>`;
+  bindCommon();
+}
 
+// ---------- Freies Geld ----------
+
+function viewMoney() {
+  const d = store.data;
+  const list = viewDepots_();
+  const divs = dividendStats(d.journal, { depotIds: list.map((x) => x.id), today: todayIso() });
+  const limitRule = d.rules.rules.find((r) => r.enabled && r.type === 'max_trades_month');
+  main.innerHTML = `
+    ${viewChips()}
+    ${list.map((x) => {
+      const b = buyBudget(x.id);
+      const c = freeCash(x.id);
+      return `<section class="card">
+        <div class="row-between"><h2>${esc(x.name)}</h2><button class="btn small" data-edit="${esc(x.id)}">Bearbeiten</button></div>
+        <dl class="facts">
+          <dt>Barbestand</dt><dd class="${x.cashChf < 0 ? 'neg' : ''}">${x.cashChf != null ? `CHF ${chf(x.cashChf)}` : 'nicht erfasst'}</dd>
+          ${c?.reserve != null ? `<dt>Reserve, mindestens ${esc(c.pct)} %</dt><dd>CHF ${chf(c.reserve)}</dd><dt>frei für Käufe</dt><dd><strong>CHF ${chf(c.free)}</strong></dd>` : ''}
+          <dt>Käufe im ${monthName()}</dt><dd>${b.bought}${b.budget != null ? ` von ${b.budget}` : ''}</dd>
+          <dt>Dividenden zum Reinvestieren</dt><dd>CHF ${chf(x.dividendPoolChf || 0)}</dd>
+        </dl>
+      </section>`;
+    }).join('')}
     <section class="card">
-      <h2>Was deine Regeln heute verlangen</h2>
-      ${
-        triggered.length || watching.length
-          ? `<div class="sigcards">${[...triggered, ...watching]
-              .map(
-                (i) => `<article class="sigcard st-${i.status}">
-                  <header><strong>${esc(i.symbol)}</strong> ${statusChip(i)} ${i.kind === 'watch' ? '<span class="chip">Watchlist</span>' : multi && i.depotId ? `<span class="chip">${esc(depotName(i.depotId))}</span>` : ''}</header>
-                  ${signalList(i)}
-                  <button class="btn small" data-trade="${esc(i.symbol)}" data-depot="${esc(i.depotId || '')}">Trade erfassen</button>
-                </article>`,
-              )
-              .join('')}</div>`
-          : `<p class="muted">${sig ? 'Keine Regel ausgelöst. Nichts tun.' : 'Noch keine Signale.'}</p>`
-      }
+      <div class="row-between"><h2>Dividenden ${todayIso().slice(0, 4)}</h2><button class="btn small" data-adddiv>Dividende erfassen</button></div>
+      <p>CHF ${chf(divs.yearChf)} <span class="muted">netto, nach Quellensteuer</span></p>
+      <p class="muted small">Trades im ${monthName()} über alle Depots: ${tradesInMonth(d.journal, todayIso())}${limitRule ? ` von höchstens ${esc(limitRule.params.count)}` : ''}.</p>
+    </section>`;
+  bindCommon();
+  main.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => openDepot(b.dataset.edit)));
+}
+
+// ---------- Thesen und Termine ----------
+
+function viewTheses() {
+  const th = thesisRows();
+  const dates = signalRows().filter((r) => r.level === 'later' && r.s.snoozedUntil).sort((a, b) => a.s.snoozedUntil.localeCompare(b.s.snoozedUntil));
+  main.innerHTML = `
+    ${viewChips()}
+    <section class="card">
+      <h2>Thesen-Check</h2>
+      ${th.length ? th.map(({ p, missing, due, overdue }) => `<div class="thesis">
+          <div class="row-between"><strong>${esc(shortName(p))}</strong><span class="chip ${overdue || missing ? 'lv-plan' : ''}">${missing ? 'These fehlt' : overdue ? `fällig seit ${date(due)}` : due ? `am ${date(due)}` : 'kein Datum'}</span></div>
+          ${p.thesis ? `<details><summary>These ansehen</summary><p class="pre">${esc(p.thesis)}</p></details>` : ''}
+          <div class="btns"><button class="btn small" data-thesis="${esc(posKey(p))}">These bearbeiten</button>${missing ? '' : `<button class="btn small" data-tdone="${esc(posKey(p))}">Check abschliessen</button>`}</div>
+        </div>`).join('') : '<p class="muted">In dieser Ansicht gibt es keine Titel mit Thesen-Check.</p>'}
     </section>
+    ${dates.length ? `<section class="card"><h2>Zurückgestellte Signale</h2>${dates.map((r) => `<p><strong>${esc(shortName(r.item))}</strong> <span class="muted">${esc(laterText(r.s))}</span></p>`).join('')}</section>` : ''}`;
+  bindCommon();
+  main.querySelectorAll('[data-thesis]').forEach((b) => (b.onclick = () => openThesis(b.dataset.thesis)));
+  main.querySelectorAll('[data-tdone]').forEach((b) => (b.onclick = () => openThesisDone(b.dataset.tdone)));
+}
 
+// ---------- Mehr ----------
+
+function viewMore() {
+  const link = (href, title, text) => `<a class="moreitem" href="#/${href}"><strong>${title}</strong><small class="muted">${text}</small></a>`;
+  main.innerHTML = `<section class="card morelist">
+    ${link('regeln', 'Regeln', 'Deine Strategie festlegen und ändern')}
+    ${link('journal', 'Journal', 'Trades, Dividenden, Änderungen')}
+    ${link('auswertung', 'Auswertung', 'Regeltreue und realisierte Gewinne')}
+    ${link('geld', 'Freies Geld', 'Barbestand, Reserve, Dividenden')}
+    ${link('thesen', 'Thesen und Termine', 'Thesen-Check und Wiedervorlagen')}
+    ${link('chat', 'Chat', 'Analyse und Regel-Assistent')}
+    ${link('einstellungen', 'Einstellungen', 'Verbindung, Push-Meldungen, Handy')}
+  </section>`;
+}
+
+/** Umschalter auf den Seiten unter «Ideen». */
+function ideaTabs(active) {
+  return `<div class="seg tabs">${[['rangliste', 'Rangliste'], ['watchlist', 'Watchlist']].map(([k, l]) => `<a class="${k === active ? 'on' : ''}" href="#/${k}">${l}</a>`).join('')}</div>`;
+}
+
+// ---------- Positionen (oben auf der Depot-Seite) ----------
+
+function positionsSection() {
+  const d = store.data;
+  const view = getView();
+  const multi = multiDepot();
+  const inView = viewDepots_(view);
+  const v = valuate(filterPositions(d.depot, view), d.prices.quotes, d.prices.fx, d.depot.depots);
+  const rows = [...v.rows].sort((a, b) => (b.valueChf ?? 0) - (a.valueChf ?? 0));
+  const defaultDepot = view.by === 'depot' ? view.value : null;
+  const cash = inView.reduce((a, x) => a + (x.cashChf || 0), 0);
+  const dot = (r) => {
+    const l = itemLevel(signalsFor(r.symbol, r.depotId));
+    return l && l !== 'later' ? ` <span class="dot lv-${l}" title="${esc(LEVELS[l].label)}"></span>` : '';
+  };
+  return `
+    <section class="kpis">
+      <div class="kpi"><span>Wertschriften</span><strong>CHF ${chf(v.totalChf)}</strong><small class="muted">mit Barbestand CHF ${chf(v.totalChf + cash)}</small></div>
+      <div class="kpi"><span title="gegenüber Startkurs bzw. Einstand, je nach Depot">Gewinn/Verlust seit Start</span><strong class="${cls(v.pnlChf)}">CHF ${chf(v.pnlChf)}</strong><small class="${cls(v.pnlChf)}">${pct(v.costTotalChf ? (v.pnlChf / v.costTotalChf) * 100 : null)}</small></div>
+    </section>
     <section class="card">
-      <div class="row-between"><h2>${multi ? esc(viewLabel(view)) : 'Depot'}</h2><div><button class="btn small" id="addpos">Position erfassen</button> <button class="btn small" id="adddiv">Dividende erfassen</button> <button class="btn small primary" data-trade="" data-depot="${esc(defaultDepot || '')}">Trade erfassen</button></div></div>
-      <div class="tablewrap"><table class="grid">
+      <div class="row-between"><h2>${multi ? esc(viewLabel(view)) : 'Depot'}</h2><div class="btns"><button class="btn small primary" data-trade="" data-depot="${esc(defaultDepot || '')}">Trade erfassen</button><button class="btn small" id="addpos">Position erfassen</button><button class="btn small" data-adddiv>Dividende erfassen</button></div></div>
+      <div class="poslist">${rows
+        .map(
+          (r) => `<button type="button" class="posrow" data-pos="${esc(posKey(r))}">
+            <span><strong>${esc(shortName(r))}</strong>${dot(r)}${r.incomplete.length ? ' <span class="chip warn">unvollständig</span>' : ''}<br><small class="muted">${inView.length > 1 ? `${esc(depotName(r.depotId))} · ` : ''}${pct(r.weightPct, false)} Anteil</small></span>
+            <span class="r">${chf(r.valueChf)}<br><small class="${cls(r.pnlPct)}">${pct(r.pnlPct)}</small></span>
+          </button>`,
+        )
+        .join('')}</div>
+      <div class="tablewrap wideonly"><table class="grid">
         <thead><tr><th>Titel</th>${multi ? '<th>Depot</th>' : ''}<th class="r">Anzahl</th><th class="r">Kurs</th><th class="r" title="Startkurs (Neustart) oder Einstand, je nach Depot-Einstellung">Basis</th><th class="r">Wert CHF</th><th class="r">G/V %</th><th class="r">G/V CHF</th><th class="r">Gewicht</th><th>Status</th></tr></thead>
         <tbody>${rows
           .map(
@@ -352,17 +695,6 @@ function viewOverview() {
       ${v.incomplete.length ? `<p class="note warn small">Unvollständig erfasst: ${esc(v.incomplete.join(', '))}. Ohne Anzahl fehlt der Wert dieser Positionen in Summen und Regeln. Zum Ergänzen die Zeile antippen und «Korrigieren» wählen.</p>` : ''}
       ${(d.prices.problems || []).length ? `<details><summary>Hinweise vom Prüflauf (${d.prices.problems.length})</summary><ul>${d.prices.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}
     </section>`;
-
-  main.querySelectorAll('[data-trade]').forEach((b) => (b.onclick = () => openTradeForm(b.dataset.trade || null, b.dataset.depot || defaultDepot)));
-  main.querySelectorAll('[data-pos]').forEach((tr) => (tr.onclick = () => openPosition(tr.dataset.pos)));
-  document.getElementById('addpos').onclick = () => openCorrection(null, defaultDepot);
-  document.getElementById('adddiv').onclick = () => openDividendForm(defaultDepot);
-  const viewSel = document.getElementById('view');
-  if (viewSel)
-    viewSel.onchange = () => {
-      setView(JSON.parse(viewSel.value));
-      viewOverview();
-    };
 }
 
 function openPosition(key) {
@@ -912,7 +1244,7 @@ function viewDepots() {
             const dp = by === 'depot' ? d.depot.depots.find((x) => x.id === g.key) : null;
             const view = by === 'depot' ? { by: 'depot', value: g.key } : { by, value: g.key };
             return `<tr>
-              <td><a href="#/" data-view="${esc(JSON.stringify(view))}"><strong>${esc(g.label)}</strong></a>${dp?.note ? `<br><small class="muted">${esc(dp.note)}</small>` : ''}</td>
+              <td><a href="#/depots" data-view="${esc(JSON.stringify(view))}"><strong>${esc(g.label)}</strong></a>${dp?.note ? `<br><small class="muted">${esc(dp.note)}</small>` : ''}</td>
               ${by === 'depot' ? `<td>${esc(dp.bank || '–')}</td><td>${esc(dp.purpose || '–')}</td><td>${BASIS_LABEL[dp.basis] || 'Startkurs'}</td>` : `<td class="r">${g.depots.length}</td>`}
               <td class="r">${g.positions}</td>
               <td class="r ${g.cashChf < 0 ? 'neg' : ''}">${g.cashChf != null ? chf(g.cashChf) : '–'}</td>
@@ -929,18 +1261,28 @@ function viewDepots() {
     </section>`;
   };
   main.innerHTML = `
+    ${viewChips()}
+    ${positionsSection()}
+    <details class="more" ${sessionStorage.getItem('depotsOpen') ? 'open' : ''} id="manage"><summary>Depots vergleichen und verwalten</summary>
     <section class="card">
-      <div class="row-between"><h2>Depots</h2><button class="btn primary small" id="add">Neues Depot</button></div>
-      <p class="muted">Jedes Depot hat einen Namen, eine Bank und einen Zweck (z.B. «Langfristig», «Rohstoffe», «Spekulativ»). So kannst du nach Depot, nach Bank oder nach Zweck filtern und summieren. Ein Klick auf einen Namen öffnet die Übersicht mit diesem Filter. Positionen verschiebst du in ein anderes Depot über <em>Titel anklicken → Korrigieren → Depot</em>.</p>
+      <div class="row-between"><h2>Depots</h2><button class="btn small" id="add">Neues Depot</button></div>
+      <p class="muted">Jedes Depot hat einen Namen, eine Bank und einen Zweck (z.B. «Langfristig», «Rohstoffe», «Spekulativ»). So kannst du nach Depot, nach Bank oder nach Zweck filtern und summieren. Ein Klick auf einen Namen filtert die App nach diesem Depot, dieser Bank oder diesem Zweck. Positionen verschiebst du in ein anderes Depot über <em>Titel anklicken → Korrigieren → Depot</em>.</p>
     </section>
     ${table('depot', 'Nach Depot')}
-    ${multiDepot() ? table('bank', 'Nach Bank') + table('purpose', 'Nach Zweck / Strategie') : ''}`;
+    ${multiDepot() ? table('bank', 'Nach Bank') + table('purpose', 'Nach Zweck / Strategie') : ''}
+    </details>`;
+  bindCommon();
+  document.getElementById('addpos').onclick = () => openCorrection(null, getView().by === 'depot' ? getView().value : null);
+  document.getElementById('manage').ontoggle = (e) => (e.target.open ? sessionStorage.setItem('depotsOpen', '1') : sessionStorage.removeItem('depotsOpen'));
   document.getElementById('add').onclick = () => openDepot(null);
   main.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => openDepot(b.dataset.edit)));
   main.querySelectorAll('[data-view]').forEach(
     (a) =>
-      (a.onclick = () => {
+      (a.onclick = (e) => {
+        e.preventDefault();
         setView(JSON.parse(a.dataset.view));
+        render();
+        window.scrollTo(0, 0);
       }),
   );
 }
@@ -1042,14 +1384,24 @@ function openDepot(id) {
 
 function viewWatchlist() {
   const d = store.data;
-  const items = d.watchlist.items || [];
+  const view = getView();
+  const ids = new Set(viewDepots_(view).map((x) => x.id));
+  const items = (d.watchlist.items || []).filter((w) => view.by === 'all' || ids.has(w.depotId));
   main.innerHTML = `
+    ${ideaTabs('watchlist')}
+    ${viewChips()}
     <section class="card">
       <div class="row-between"><h2>Watchlist</h2><button class="btn primary small" id="add">Titel hinzufügen</button></div>
       <p class="muted">Titel, die du noch nicht besitzt. Erreicht der Kurs deine Einstiegsmarke, meldet sich die App. Kauf-Regeln mit «alle Titel» gelten auch hier.</p>
       ${
         items.length
-          ? `<div class="tablewrap"><table class="grid"><thead><tr><th>Titel</th><th class="r">Kurs</th><th class="r">Einstiegsmarke</th><th class="r">Abstand</th><th>Kaufgrund</th><th>Status</th></tr></thead><tbody>
+          ? `<div class="poslist">${items
+            .map((w) => {
+              const q = d.prices.quotes?.[w.symbol];
+              return `<button type="button" class="posrow" data-sym="${esc(w.symbol)}"><span><strong>${esc(shortName(w))}</strong>${w.depotId && multiDepot() ? ` <span class="chip">${esc(depotName(w.depotId))}</span>` : ''}<br><small class="muted">${esc(w.symbol)}${w.entryPrice ? ` · Marke ${num(Number(w.entryPrice))}` : ''}</small></span><span class="r">${num(q?.close)} <small class="muted">${esc(w.currency)}</small><br>${statusChip(signalsFor(w.symbol))}</span></button>`;
+            })
+            .join('')}</div>
+          <div class="tablewrap wideonly"><table class="grid"><thead><tr><th>Titel</th><th class="r">Kurs</th><th class="r">Einstiegsmarke</th><th class="r">Abstand</th><th>Kaufgrund</th><th>Status</th></tr></thead><tbody>
         ${items
           .map((w) => {
             const q = d.prices.quotes?.[w.symbol];
@@ -1059,9 +1411,10 @@ function viewWatchlist() {
             <td>${esc(w.reason || '')}</td><td>${statusChip(signalsFor(w.symbol))}</td></tr>`;
           })
           .join('')}</tbody></table></div>`
-          : '<p class="muted">Noch keine Titel auf der Watchlist.</p>'
+          : '<p class="muted">Keine Titel in dieser Ansicht.</p>'
       }
     </section>`;
+  bindCommon();
   document.getElementById('add').onclick = () => openWatch(null);
   main.querySelectorAll('[data-sym]').forEach((tr) => (tr.onclick = () => openWatch(tr.dataset.sym)));
 }
@@ -1119,13 +1472,15 @@ function viewRanking() {
   const d = store.data;
   const saved = weightsOf(d.rules);
   const w = rankDraft || saved;
-  const view = getView();
   const res = d.research || {};
   main.innerHTML = `
-    ${multiDepot() ? `<section class="viewbar"><label>Ansicht <select id="view">${viewOptions(view)}</select></label></section>` : ''}
+    ${ideaTabs('rangliste')}
+    ${viewChips()}
+    <div id="rlists"></div>
+    <details class="more" ${rankDraft ? 'open' : ''}><summary>Gewichtung der Rangliste anpassen</summary>
     <section class="card">
       <h2>Gewichtung</h2>
-      <p class="muted small">Wie stark jeder Faktor zählt. Die Listen unten rechnen beim Verschieben sofort neu; gilt erst nach «Speichern» (wird im Journal festgehalten).</p>
+      <p class="muted small">Wie stark jeder Faktor zählt. Die Listen oben rechnen beim Verschieben sofort neu; gilt erst nach «Speichern» (wird im Journal festgehalten).</p>
       <div class="sliders">${Object.entries(RANK_FACTORS)
         .map(([k, f]) => `<label class="slider"><span class="row-between"><strong>${esc(f.label)}</strong><output id="o_${k}">${w[k]}</output></span>
           <input type="range" min="0" max="50" step="5" value="${w[k]}" data-w="${k}">
@@ -1133,8 +1488,7 @@ function viewRanking() {
         .join('')}</div>
       <p class="row-between"><button class="btn small" id="rreset">Standard (30/30/20/20)</button>
         <span><span class="muted small" id="rstate"></span> <button class="btn small" id="rundo">Verwerfen</button> <button class="btn primary small" id="rsave">Speichern</button></span></p>
-    </section>
-    <div id="rlists"></div>
+    </section></details>
     <p class="muted small">Analysten und News: ${res.updatedAt ? `Websuche vom ${date(res.updatedAt)}${res.costUsd != null ? ` (geschätzte Kosten USD ${Number(res.costUsd).toFixed(2)})` : ''}${res.errors?.length ? `, ${res.errors.length} Fehler` : ''}` : 'noch keine Websuche. Sie läuft einmal pro Woche als geplante Aufgabe im Claude-Projekt (Anleitung, Schritt 9).'}</p>`;
   drawRankLists();
 
@@ -1146,12 +1500,7 @@ function viewRanking() {
         drawRankLists();
       }),
   );
-  const viewSel = document.getElementById('view');
-  if (viewSel)
-    viewSel.onchange = () => {
-      setView(JSON.parse(viewSel.value));
-      drawRankLists();
-    };
+  bindCommon();
   document.getElementById('rreset').onclick = () => {
     rankDraft = { ...DEFAULT_WEIGHTS };
     viewRanking();
@@ -1194,18 +1543,18 @@ function drawRankLists() {
   const anCell = (x) => (x.analyst ? `<span title="${esc([x.analyst.analysts, x.analyst.news].filter(Boolean).join(' · '))}${x.analyst.stale ? ' (veraltet)' : ''}">${x.analyst.score > 0 ? '+' : ''}${x.analyst.score}${x.analyst.stale ? ' <small class="muted">alt</small>' : ''}</span>` : '<span class="muted">–</span>');
   const table = (list, kind) =>
     list.length
-      ? `<div class="tablewrap"><table class="grid rank"><thead><tr><th>#</th><th>Titel</th>${multiDepot() ? '<th>Depot</th>' : ''}<th class="r">Punkte</th><th>${esc(RANK_FACTORS.room.label)}</th><th>${esc(RANK_FACTORS.price.label)}</th><th class="r">Analysten</th><th>These</th><th>Hinweise</th></tr></thead><tbody>
+      ? `<div class="tablewrap"><table class="grid rank"><thead><tr><th>#</th><th>Titel</th>${multiDepot() ? '<th>Depot</th>' : ''}<th class="r">Punkte</th><th class="wideonly">${esc(RANK_FACTORS.room.label)}</th><th class="wideonly">${esc(RANK_FACTORS.price.label)}</th><th class="r wideonly">Analysten</th><th class="wideonly">These</th><th>Hinweise</th></tr></thead><tbody>
         ${list
           .map(
             (x, i) => `<tr>
               <td>${i + 1}</td>
-              <td><strong>${esc(x.symbol)}</strong>${x.kind === 'watch' ? ' <span class="chip">Watchlist</span>' : ''}${x.signal ? ` <span class="chip ${x.signal.state === 'triggered' && !x.signal.blockedBy ? 'st-triggered' : 'st-watch'}" title="${esc(x.signal.text)}">${x.signal.state === 'queued' ? 'Warteliste' : x.signal.blockedBy ? 'gesperrt' : 'Signal'}</span>` : ''}<br><small class="muted">${esc(x.name || '')}${x.kind === 'position' ? ` · ${pct(x.weight, false)}` : ''}</small></td>
+              <td><strong>${esc(x.symbol)}</strong>${x.kind === 'watch' ? ' <span class="chip">Watchlist</span>' : ''}${x.signal ? ` <span class="chip lv-${signalLevel(x.signal, d.rules.rules)}" title="${esc(x.signal.text)}">${x.signal.state === 'queued' ? 'Warteliste' : x.signal.blockedBy ? 'gesperrt' : 'Signal'}</span>` : ''}<br><small class="muted">${esc(x.name || '')}${x.kind === 'position' ? ` · ${pct(x.weight, false)}` : ''}</small></td>
               ${multiDepot() ? `<td><small>${esc(depotName(x.depotId))}</small></td>` : ''}
               <td class="r"><strong>${x.total}</strong></td>
-              <td>${bar(x.parts.room)}</td><td>${bar(x.parts.price)}</td>
-              <td class="r">${anCell(x)}</td>
-              <td><small>${x.verdict ? esc(THESIS_VERDICTS[x.verdict] || x.verdict) : '<span class="muted">–</span>'}</small></td>
-              <td><small>${esc(x.notes.join(' · '))}</small>${x.analyst?.summary ? `<br><small class="muted">${esc(x.analyst.summary)}</small>` : ''}</td>
+              <td class="wideonly">${bar(x.parts.room)}</td><td class="wideonly">${bar(x.parts.price)}</td>
+              <td class="r wideonly">${anCell(x)}</td>
+              <td class="wideonly"><small>${x.verdict ? esc(THESIS_VERDICTS[x.verdict] || x.verdict) : '<span class="muted">–</span>'}</small></td>
+              <td><small>${esc(x.notes.join(' · '))}</small>${x.analyst?.summary ? `<br><small class="muted wideonly">${esc(x.analyst.summary)}</small>` : ''}</td>
             </tr>`,
           )
           .join('')}</tbody></table></div>`
@@ -1413,11 +1762,11 @@ function viewJournal() {
   const entries = [...d.journal.entries].sort((a, b) => (b.at || b.date).localeCompare(a.at || a.date));
   const filter = sessionStorage.getItem('journalFilter') || 'all';
   const shown = entries.filter((e) => filter === 'all' || e.kind === filter);
-  const label = { trade: 'Trade', dividend: 'Dividende', rule_change: 'Regel', correction: 'Korrektur', depot_change: 'Depot', note: 'Notiz', thesis_check: 'Thesen-Check', signal_snooze: 'Signal ausgeblendet' };
+  const label = { trade: 'Trade', dividend: 'Dividende', rule_change: 'Regel', correction: 'Korrektur', depot_change: 'Depot', note: 'Notiz', thesis_check: 'Thesen-Check', signal_snooze: 'Signal' };
   main.innerHTML = `
     <section class="card">
       <div class="row-between"><h2>Journal</h2><div><button class="btn small" id="div">Dividende erfassen</button> <button class="btn primary small" id="trade">Trade erfassen</button></div></div>
-      <div class="filters">${[['all', 'Alle'], ['trade', 'Trades'], ['dividend', 'Dividenden'], ['rule_change', 'Regeländerungen'], ['correction', 'Korrekturen'], ['thesis_check', 'Thesen-Checks'], ['signal_snooze', 'Ausgeblendet']].map(([k, l]) => `<button class="btn small ${filter === k ? 'primary' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+      <div class="filters">${[['all', 'Alle'], ['trade', 'Trades'], ['dividend', 'Dividenden'], ['rule_change', 'Regeländerungen'], ['correction', 'Korrekturen'], ['thesis_check', 'Thesen-Checks'], ['signal_snooze', 'Zurückgestellt']].map(([k, l]) => `<button class="btn small ${filter === k ? 'primary' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
       ${
         shown.length
           ? `<ul class="journal">${shown
@@ -1433,7 +1782,7 @@ function viewJournal() {
                 else if (e.kind === 'depot_change') body = `Depot ${esc(e.action)}: <strong>${esc(e.summary)}</strong>`;
                 else if (e.kind === 'rule_change') body = `Regel ${esc(e.action)}: ${esc(e.summary)}`;
                 else if (e.kind === 'thesis_check') body = `Thesen-Check <strong>${esc(e.symbol)}</strong>: ${esc(THESIS_VERDICTS[e.verdict] || e.verdict)}${e.note ? ` · ${esc(e.note)}` : ''}${e.secondDelay ? ' · <span class="neg">zum zweiten Mal verzögert</span>' : ''}`;
-                else if (e.kind === 'signal_snooze') body = `<strong>${esc(e.symbol)}</strong> ${esc(ACTION_LABELS[e.action] || e.action || '')} ausgeblendet bis ${date(e.until)}: ${esc(SNOOZE_REASONS[e.reason] || e.reason || '')}<br><small class="muted">${esc(e.text || '')}${e.note ? ` · ${esc(e.note)}` : ''}</small>`;
+                else if (e.kind === 'signal_snooze') body = `<strong>${esc(e.symbol)}</strong> ${esc(ACTION_LABELS[e.action] || e.action || '')} ${esc(snoozeSummary(e))}<br><small class="muted">${esc(e.text || '')}${e.note ? ` · ${esc(e.note)}` : ''}</small>`;
                 else if (e.kind === 'correction') body = `Korrektur <strong>${esc(e.symbol)}</strong>: ${esc(e.reason)}${e.after ? ` · neu ${e.after.shares == null ? '? ' : num(e.after.shares, 0)} Stück, Einstand ${num(e.after.costPrice)}` : ' · Position entfernt'}`;
                 else body = esc(e.text || '');
                 if (multiDepot() && e.depotId) body += ` <span class="chip">${esc(depotName(e.depotId))}</span>`;
@@ -1540,7 +1889,7 @@ function viewSettings() {
     </section>
     <section class="card">
       <h2>Über diese Version</h2>
-      <p class="muted">MarketApp Version 1.1. Die App entscheidet nichts und gibt keine Anlageempfehlung; sie zeigt nur, was deine eigenen Regeln verlangen.</p>
+      <p class="muted">MarketApp Version 1.2. Die App entscheidet nichts und gibt keine Anlageempfehlung; sie zeigt nur, was deine eigenen Regeln verlangen.</p>
     </section>`;
   viewChatSettings(document.getElementById('chatsettings'));
   const daily = document.getElementById('daily');

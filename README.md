@@ -16,9 +16,10 @@ Die App im Browser liest und schreibt das Daten-Repository mit einem persönlich
 
 Einrichtung Schritt für Schritt: [docs/ANLEITUNG.md](docs/ANLEITUNG.md)
 
-## Funktionen (Version 1.1)
+## Funktionen (Version 1.2)
 
-- **Übersicht:** Depotwert in CHF, Gewinn/Verlust in Originalwährung und CHF, Gewicht pro Titel, Status pro Titel (*nichts tun*, *beobachten*, *Regel ausgelöst*). Ansicht wählbar: alle Depots, ein Depot, eine Bank oder ein Zweck.
+- **Startseite:** Kacheln für Signale, Depots, Kaufideen, freies Geld sowie Thesen und Termine; jede führt zur Detailseite. Ansicht wählbar: alle Depots, ein Depot, eine Bank oder ein Zweck.
+- **Signale nach Dringlichkeit:** *Dringend* (rot), *Einplanen* (orange), *Beobachten* (blau), *Zurückgestellt* (grau). Zurückstellen bis zu einem Datum, bis das Signal stärker wird oder bis es endet.
 - **Mehrere Depots:** jedes Depot hat Name, Bank und Zweck/Strategie; Summen nach Depot, Bank und Zweck. Derselbe Titel kann in mehreren Depots liegen (getrennte Positionen). Regeln lassen sich auf einzelne Depots beschränken.
 - **Chat mit Claude:** *Analyse* (Depot, Titel, aktuelle Nachrichten mit Websuche und Quellen) und *Regel-Assistent* (übersetzt die eigene Strategie in Regeln). Der Chat schlägt Regeln nur vor; gespeichert wird erst nach Bestätigung. Der Claude-Schlüssel bleibt im Browser.
 - **Watchlist:** Titel mit Kaufgrund und Einstiegsmarke.
@@ -49,7 +50,7 @@ Einrichtung Schritt für Schritt: [docs/ANLEITUNG.md](docs/ANLEITUNG.md)
 | Überprüfen | Thesen-Check fällig | alle n Monate ab letztem Check; meldet fehlende These |
 | Depot | Maximale Anzahl Trades | pro Monat (sperrt Käufe, Verkäufe bleiben aktiv) |
 
-Ein Titel steht auf *beobachten*, wenn er höchstens 5 % von einer Auslöseschwelle entfernt ist oder ein Kaufsignal gesperrt ist. Die Regeldefinitionen stehen in [`js/engine/rules.js`](js/engine/rules.js); App und Prüflauf verwenden denselben Code.
+Ein Signal steht auf *Beobachten*, wenn der Titel höchstens 5 % von einer Auslöseschwelle entfernt ist oder das Kaufsignal gesperrt oder auf der Warteliste ist (`signalLevel`). Die Regeldefinitionen stehen in [`js/engine/rules.js`](js/engine/rules.js); App und Prüflauf verwenden denselben Code.
 
 ## Entwicklung
 
@@ -68,6 +69,8 @@ Das Anthropic-SDK liegt gebündelt in `js/vendor/anthropic-sdk.js` (neu erzeugen
 ### Datenformat mehrere Depots
 
 `depot.json`: `{ depots: [{ id, name, bank, purpose, note }], positions: [{ ..., depotId }] }`. Ältere Dateien ohne `depots` werden beim Laden ins Depot «Hauptdepot» (`d_haupt`) übernommen (`normalizeDepot`). Regeln: `scope.depotIds` (optional). Höchstkurs für den Trailing-Stop in `state.json` pro `depotId/Titel`.
+
+Zurückgestellte Signale: Journal-Einträge `signal_snooze` mit `mode` (`date`, `stronger`, `end`, `cancel`); der letzte Eintrag pro Signal gilt. Der Prüflauf hält in `state.json` unter `snoozes` fest, welche Kursziele erreicht und welche Signale beendet sind.
 
 Die Kursquelle liegt in `check/sources/`. Jede Quelle exportiert `fetchDaily(symbol)` und `fetchFxToChf(currency)`; gewählt wird sie mit der Umgebungsvariable `PRICE_SOURCE` (Standard `yahoo`).
 

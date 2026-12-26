@@ -600,8 +600,8 @@ export function evaluate({ depot: rawDepot, watchlist, rules, prices, state, jou
     items.push({ symbol: wl.symbol, name: wl.name, kind: 'watch', ...(wl.depotId ? { targetDepotId: wl.depotId } : {}), status: statusOf(signals), signals, noPrice: !!noPrice });
   }
 
-  // Ausgeblendete Signale («Später») zählen nicht mehr
-  applySnoozes(items, journal, today);
+  // Zurückgestellte Signale zählen nicht mehr
+  applySnoozes(items, journal, today, { quotes, snoozes: state?.snoozes });
 
   // Kaufbudget pro Depot: nur die stärksten Kaufsignale voll melden, den Rest auf die Warteliste
   for (const rule of ruleList.filter((r) => r.type === 'buy_budget')) {
@@ -677,28 +677,101 @@ export function buysInMonth(journal, isoDate, depotId) {
   return journal.entries.filter((e) => e.kind === 'trade' && e.side === 'buy' && e.date?.slice(0, 7) === month && (!e.depotId || e.depotId === depotId)).length;
 }
 
-/** Bis wann ein Signal ausgeblendet ist (letzter «Später»-Eintrag im Journal), oder null. */
+/**
+ * Zurückgestellte Signale (Journal-Einträge «signal_snooze»). Der letzte Eintrag pro Signal gilt.
+ *   mode 'date'     (auch ältere Einträge ohne mode): still bis `until`
+ *   mode 'stronger' nur Kaufsignale: still, bis der Kurs `target` erreicht und die Regel dann noch gilt,
+ *                   spätestens bis `until`
+ *   mode 'end'      still, bis das Signal endet; entsteht es später neu, meldet es sich wieder
+ *   mode 'cancel'   Zurückstellen aufgehoben
+ * Was der Prüflauf dazu festhält, steht in state.json unter snoozes:
+ *   { reached: { [Eintrag-id]: Datum }, ended: { [Eintrag-id]: Datum } }
+ */
+export function snoozeEntry(journal, key) {
+  let last = null;
+  for (const e of journal?.entries || []) if (e.kind === 'signal_snooze' && e.key === key) last = e;
+  return last;
+}
+
+/** Status eines Eintrags: { active, stronger } (stronger = Kursziel fürs Wiedermelden erreicht). */
+function snoozeStatus(e, today, close, snoozes) {
+  if (!e || e.mode === 'cancel') return { active: false, stronger: false };
+  if (e.mode === 'end') return { active: !snoozes?.ended?.[e.id], stronger: false };
+  if (e.mode === 'stronger' && (snoozes?.reached?.[e.id] || (close != null && e.target > 0 && close <= e.target))) return { active: false, stronger: true };
+  return { active: e.until >= today, stronger: false };
+}
+
+/** Bis wann ein Signal zurückgestellt ist, oder null (auch bei «bis das Signal endet»). */
 export function snoozedUntil(journal, key, today) {
-  let until = null;
-  for (const e of journal?.entries || []) if (e.kind === 'signal_snooze' && e.key === key && e.until >= today && (!until || e.until > until)) until = e.until;
-  return until;
+  const e = snoozeEntry(journal, key);
+  return e && snoozeStatus(e, today).active ? e.until || null : null;
 }
 
 /**
- * Markiert ausgeblendete Signale (state 'snoozed', snoozedUntil) und setzt den Status neu.
- * Wird vom Prüflauf und von der App (für frisch ausgeblendete Signale) verwendet.
+ * Markiert zurückgestellte Signale (state 'snoozed') und setzt den Status neu.
+ * Wird vom Prüflauf und von der App (für frisch zurückgestellte Signale) verwendet.
  */
-export function applySnoozes(items, journal, today) {
+export function applySnoozes(items, journal, today, { quotes = {}, snoozes = null } = {}) {
   for (const it of items || []) {
     for (const s of it.signals || []) {
       if (s.state !== 'triggered' && s.state !== 'queued') continue;
-      const until = snoozedUntil(journal, s.key, today);
-      if (until) {
+      const e = snoozeEntry(journal, s.key);
+      const st = snoozeStatus(e, today, quotes[it.symbol]?.close, snoozes);
+      if (st.active) {
         s.state = 'snoozed';
-        s.snoozedUntil = until;
-      }
+        s.snoozeId = e.id;
+        s.snoozeMode = e.mode || 'date';
+        if (e.until) s.snoozedUntil = e.until;
+        if (e.mode === 'stronger') s.snoozeTarget = e.target;
+        if (e.note) s.snoozeNote = e.note;
+      } else if (st.stronger) s.strongerId = e.id;
     }
     it.status = statusOf(it.signals || []);
   }
   return items;
+}
+
+/**
+ * Nach dem Prüflauf festhalten, welche Kursziele erreicht und welche Signale beendet sind.
+ * Ein Signal gilt erst als beendet, wenn die Regel auch nicht mehr «in der Nähe» ist, damit ein
+ * Titel genau an der Schwelle nicht dauernd neu meldet. Ohne frischen Kurs bleibt alles, wie es ist.
+ */
+export function updateSnoozes(items, journal, quotes, prev, today) {
+  const out = { reached: {}, ended: {} };
+  const latest = new Map();
+  for (const e of journal?.entries || []) if (e.kind === 'signal_snooze' && e.key && e.id) latest.set(e.key, e);
+  for (const e of latest.values()) {
+    const it = (items || []).find((i) => i.symbol === e.symbol && (e.depotId ? i.depotId === e.depotId : true));
+    if (e.mode === 'stronger') {
+      const hit = it?.signals.some((s) => s.strongerId === e.id);
+      if (prev?.reached?.[e.id] || hit) out.reached[e.id] = prev?.reached?.[e.id] || today;
+    } else if (e.mode === 'end') {
+      const q = quotes?.[e.symbol];
+      const unknown = it && (it.noPrice || !q || q.stale);
+      const alive = it?.signals.some((s) => s.key === e.key || (s.ruleId === e.ruleId && s.state === 'near'));
+      if (prev?.ended?.[e.id] || (!unknown && !alive)) out.ended[e.id] = prev?.ended?.[e.id] || today;
+    }
+  }
+  return out;
+}
+
+export const LEVELS = {
+  urgent: { label: 'Dringend', hint: 'heute oder morgen handeln' },
+  plan: { label: 'Einplanen', hint: 'in den nächsten Tagen entscheiden' },
+  watch: { label: 'Beobachten', hint: 'nichts zu tun' },
+  later: { label: 'Zurückgestellt', hint: '' },
+};
+
+/**
+ * Dringlichkeit eines Signals: urgent (rot), plan (orange), watch (blau), later (zurückgestellt).
+ * rules: Regelliste, um Verkaufsmarken nach oben (Gewinnziel) von Stops zu unterscheiden.
+ */
+export function signalLevel(s, rules = []) {
+  if (s.state === 'snoozed') return 'later';
+  if (s.state !== 'triggered' || s.blockedBy) return 'watch';
+  if (s.ruleType === 'dividend_cut') return 'urgent';
+  if (s.action !== 'verkauf') return 'plan';
+  if (s.ruleType === 'take_profit' || s.ruleType === 'max_weight') return 'plan';
+  if (s.ruleType === 'price_level' && rules.find((r) => r.id === s.ruleId)?.params?.direction === 'above') return 'plan';
+  return 'urgent';
 }

@@ -186,7 +186,7 @@ export function rank({ depot: rawDepot, watchlist, rules, prices, signals, journ
     const bParts = { room, price: pb.value, analyst: an.value, thesis };
     const sigs = signalOf(c.symbol, c.depotId, c.kind);
     const buySig = sigs.find((s) => (s.action === 'kauf' || s.action === 'nachkauf') && ['triggered', 'queued'].includes(s.state));
-    if (buyable) buy.push({ ...c, weight: wNow, total: score(bParts, w), parts: bParts, notes: [...pb.notes, ...notes], analyst: an.info, verdict, recovery: !!pb.recovery, signal: buySig ? { state: buySig.state, text: buySig.text, blockedBy: buySig.blockedBy || null } : null });
+    if (buyable) buy.push({ ...c, weight: wNow, total: score(bParts, w), parts: bParts, notes: [...pb.notes, ...notes], analyst: an.info, verdict, recovery: !!pb.recovery, signal: buySig ? { state: buySig.state, text: buySig.text, blockedBy: buySig.blockedBy || null, action: buySig.action, ruleType: buySig.ruleType, ruleId: buySig.ruleId } : null });
 
     // Verkauf (nur gehaltene Titel)
     if (!c.held) continue;
@@ -217,7 +217,7 @@ export function rank({ depot: rawDepot, watchlist, rules, prices, signals, journ
     for (const s of secs) if (s.weight > s.pct) sNotes.push(`Sektor «${s.name}» über Budget`);
     const sParts = { room: (overW + overS) / 2, price: sp, analyst: 1 - an.value, thesis: 1 - thesis };
     const sellSig = sigs.find((s) => s.action === 'verkauf' && s.state === 'triggered');
-    sell.push({ ...c, weight: wNow, total: score(sParts, w), parts: sParts, notes: sNotes, analyst: an.info, verdict, signal: sellSig ? { state: sellSig.state, text: sellSig.text } : null });
+    sell.push({ ...c, weight: wNow, total: score(sParts, w), parts: sParts, notes: sNotes, analyst: an.info, verdict, signal: sellSig ? { state: sellSig.state, text: sellSig.text, action: sellSig.action, ruleType: sellSig.ruleType, ruleId: sellSig.ruleId } : null });
   }
 
   const byTotal = (a, b) => b.total - a.total || a.symbol.localeCompare(b.symbol);

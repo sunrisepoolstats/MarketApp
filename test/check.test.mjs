@@ -177,3 +177,21 @@ test('Kaufbudget: Warteliste im Push nur als Anzahl, nur einmal gemeldet', () =>
   const out2 = run(dir, fixture, '2026-12-15');
   assert.doesNotMatch(out2, /^Neu:/m, 'Warteliste nicht jeden Tag neu melden');
 });
+
+test('Push nach «wieder melden, wenn es stärker wird» nennt den Titel erneut', () => {
+  const { dir, fixture } = setup();
+  run(dir, fixture, '2026-12-14');
+  const sig = JSON.parse(readFileSync(join(dir, 'signals.json'), 'utf8'));
+  const it = sig.items.find((i) => i.symbol === 'UPX');
+  const s = it.signals.find((x) => x.state === 'triggered');
+  // UPX steht bei 75: Ziel 70 noch nicht erreicht, dann erreicht
+  const entry = { id: 'jx', kind: 'signal_snooze', mode: 'stronger', key: s.key, ruleId: s.ruleId, symbol: 'UPX', depotId: it.depotId, target: 70, until: '2027-02-12', date: '2026-12-14' };
+  writeFileSync(join(dir, 'journal.json'), JSON.stringify({ entries: [entry] }));
+  assert.doesNotMatch(run(dir, fixture, '2026-12-15'), /UPX: Nachkauf/);
+  const fx = JSON.parse(readFileSync(fixture, 'utf8'));
+  fx.quotes.UPX.series.at(-1).close = 69;
+  writeFileSync(fixture, JSON.stringify(fx));
+  assert.match(run(dir, fixture, '2026-12-16'), /UPX.*Nachkauf.*stärker geworden/);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')).snoozes.reached.jx, '2026-12-16');
+  assert.doesNotMatch(run(dir, fixture, '2026-12-17'), /stärker geworden/, 'nur einmal melden');
+});

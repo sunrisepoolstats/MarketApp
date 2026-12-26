@@ -126,9 +126,9 @@ Am Anfang liegen alle Positionen im **Hauptdepot**. Unter **Depots** kannst du:
 
 1. Beim Hauptdepot **Bearbeiten** klicken und Bank und Zweck eintragen (z.B. «Swissquote», «Langfristig»).
 2. Mit **Neues Depot** weitere anlegen, z.B. «Migros Bank» mit Zweck «Rohstoffe». Der Zweck ist frei wählbar; gleiche Zwecke werden zusammengezählt.
-3. Positionen verschieben: in der Übersicht den Titel anklicken, **Korrigieren**, unter **Depot** das neue Depot wählen und als Grund z.B. «Liegt bei der Migros Bank» angeben.
+3. Positionen verschieben: unter **Depots** den Titel anklicken, **Korrigieren**, unter **Depot** das neue Depot wählen und als Grund z.B. «Liegt bei der Migros Bank» angeben.
 
-Danach zeigt die Übersicht oben eine **Ansicht**-Auswahl: alle Depots, ein einzelnes Depot, eine Bank oder ein Zweck. Unter **Depots** siehst du die Summen nach Depot, nach Bank und nach Zweck. Liegt derselbe Titel in zwei Depots, sind es zwei getrennte Positionen mit eigenem Einstand.
+Danach stehen oben auf den Seiten Knöpfe für **Alle** oder ein einzelnes Depot. Unter **Depots → Depots vergleichen und verwalten** siehst du die Summen nach Depot, nach Bank und nach Zweck; ein Klick auf einen Namen filtert danach. Liegt derselbe Titel in zwei Depots, sind es zwei getrennte Positionen mit eigenem Einstand.
 
 ### Startkurs oder Einstand
 
@@ -141,15 +141,15 @@ Pro Depot wählst du unter **Depots → Bearbeiten → Basis für G/V und Regeln
 
 ### Barbestand (freier Investitionsbetrag)
 
-Unter **Depots → Bearbeiten** trägst du pro Depot den **Barbestand** in CHF ein, also den Betrag, der frei investierbar ist (leer = nicht erfasst). Erfasste Käufe ziehen ihn ab, Verkäufe und Dividenden zählen ihn dazu. Die Übersicht zeigt ihn als «Barbestand», das Gewicht pro Titel rechnet ihn zum Depotwert, und Kauf- und Nachkaufsignale sagen, ob er für die Tranche reicht. Gleiche ihn ab und zu mit dem Bankauszug ab.
+Unter **Depots → Bearbeiten** trägst du pro Depot den **Barbestand** in CHF ein, also den Betrag, der frei investierbar ist (leer = nicht erfasst). Erfasste Käufe ziehen ihn ab, Verkäufe und Dividenden zählen ihn dazu. Die Startseite zeigt ihn als «Freies Geld», das Gewicht pro Titel rechnet ihn zum Depotwert, und Kauf- und Nachkaufsignale sagen, ob er für die Tranche reicht. Gleiche ihn ab und zu mit dem Bankauszug ab.
 
 ### Dividenden
 
-Kommt eine Dividende, tippst du auf **Dividende erfassen** (in der Übersicht, im Journal oder beim Titel). Du gibst Depot, Titel und den **gutgeschriebenen Betrag in CHF** laut Bankbeleg ein, also nach Quellensteuer. Die Quellensteuer kannst du zusätzlich eintragen, damit du sie für die Steuererklärung beisammen hast.
+Kommt eine Dividende, tippst du auf **Dividende erfassen** (unter **Depots**, **Freies Geld**, im Journal oder beim Titel). Du gibst Depot, Titel und den **gutgeschriebenen Betrag in CHF** laut Bankbeleg ein, also nach Quellensteuer. Die Quellensteuer kannst du zusätzlich eintragen, damit du sie für die Steuererklärung beisammen hast.
 
 - Der Betrag zählt zum Barbestand des Depots (falls erfasst).
 - Er landet zusätzlich bei **Dividenden zum Reinvestieren**. Der nächste Kauf im selben Depot baut diesen Betrag ab, das Journal zeigt beim Kauf «davon Dividenden reinvestiert». Den Wert kannst du unter **Depots → Bearbeiten** von Hand korrigieren.
-- Die Übersicht zeigt die Dividenden des laufenden Jahres, die Depot-Seite die Summe pro Depot, Bank und Zweck. Kauf- und Nachkaufsignale nennen den Betrag, der noch zum Reinvestieren bereitliegt.
+- Die Seite **Freies Geld** zeigt die Dividenden des laufenden Jahres, die Depot-Seite die Summe pro Depot, Bank und Zweck. Kauf- und Nachkaufsignale nennen den Betrag, der noch zum Reinvestieren bereitliegt.
 
 Mit **Neustart ab heute** setzt du den Startkurs neu: für eine Position im Fenster **Korrigieren**, für ein ganzes Depot unter **Depots → Bearbeiten**. Einstand und Kaufdatum bleiben dabei gespeichert.
 
@@ -162,6 +162,27 @@ Den Faktor «Analysten und News» liefert eine Websuche mit Claude, einmal pro W
 Durchsucht werden nicht jede Woche alle Titel, sondern nur die obersten 6 der Kauf- und der Verkaufsliste, Titel mit einem Signal und Titel, deren letzte Suche 4 Wochen oder älter ist. So hat jeder Titel spätestens nach 4 Wochen frische Daten. Anpassbar in `rules.json` unter `research` (`top`, `refreshDays`).
 
 Fällt die Suche länger als 5 Wochen aus, ist der Faktor neutral. Das Datum der letzten Suche steht unten auf der Seite Rangliste.
+
+## 10. Startseite und Signale
+
+Die **Startseite** zeigt fünf Kacheln: Signale, Depots, Kaufideen, Freies Geld, Thesen und Termine. Ein Tipp auf die Kachel öffnet die Detailseite. Regeln, Journal, Auswertung, Chat und Einstellungen liegen unter **Mehr**.
+
+| Farbe | Bedeutung | Beispiele |
+| --- | --- | --- |
+| Rot, **Dringend** | heute oder morgen handeln | Stop erreicht, Dividende gekürzt |
+| Orange, **Einplanen** | in den nächsten Tagen entscheiden | Kaufsignal im Budget, Gewinnziel erreicht, Titel zu gross, Thesen-Check fällig |
+| Blau, **Beobachten** | nichts zu tun | nahe an einer Regel, auf der Warteliste, gesperrt |
+| Grau, **Zurückgestellt** | gelesen, später | siehe unten |
+
+Watchlist-Titel erscheinen auch dann, wenn nur ihr Ziel-Depot gewählt ist.
+
+Mit **Zurückstellen** wählst du, wann sich ein Signal wieder meldet:
+
+- **Wenn es stärker wird** (nur Kaufsignale): sobald der Kurs nochmals um den gewählten Prozentsatz gefallen ist und die Kaufregel dann noch gilt, spätestens nach 60 Tagen.
+- **Am Datum:** Dringende Signale ruhen höchstens 7 Tage.
+- **Nicht umsetzen:** still, bis das Signal endet und später neu entsteht. In der Nähe der Schwelle gilt es noch nicht als beendet.
+
+**Wieder anzeigen** hebt das Zurückstellen auf. Alles steht im Journal.
 
 ## Im Alltag
 

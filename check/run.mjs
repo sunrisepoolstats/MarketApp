@@ -19,7 +19,7 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { computeIndicators, highSince, dividendIndicators } from '../js/engine/indicators.js';
-import { evaluate, RULE_TYPES, ACTION_LABELS } from '../js/engine/rules.js';
+import { evaluate, updateSnoozes, RULE_TYPES, ACTION_LABELS } from '../js/engine/rules.js';
 import { normalizeDepot, posKey, fillStartPrices, basisMap, basisOf } from '../js/engine/portfolio.js';
 
 const args = process.argv.slice(2);
@@ -130,6 +130,7 @@ export async function main() {
   const prices = { asOf: new Date().toISOString(), source: sourceName, fx, quotes, problems };
   const newState = { ...state, highSinceBuy };
   const result = evaluate({ depot, watchlist, rules, prices, state: newState, journal, today });
+  newState.snoozes = updateSnoozes(result.items, journal, quotes, state.snoozes, today);
 
   // Kaufsignale werden immer gemeldet, auch wenn Budget, Reserve oder Gewicht sie sperren (mit Grund).
   const triggered = result.items.flatMap((it) => it.signals.filter((s) => s.state === 'triggered' && (!s.blockedBy || s.action === 'kauf' || s.action === 'nachkauf')).map((s) => ({ ...s, symbol: it.symbol, depotName: it.depotName })));
@@ -137,9 +138,13 @@ export async function main() {
   // Kaufsignale auf der Warteliste (Kaufbudget) erscheinen im Push nur als Anzahl
   const queued = result.items.flatMap((it) => it.signals.filter((s) => s.state === 'queued'));
   const prevKeys = new Set(state.lastTriggered || []);
-  const fresh = triggered.filter((s) => !prevKeys.has(s.key));
-  const freshQueued = queued.filter((s) => !prevKeys.has(`${s.key}#q`));
-  newState.lastTriggered = [...triggered.map((s) => s.key), ...queued.map((s) => `${s.key}#q`)];
+  // Nach «wieder melden, wenn es stärker wird» gilt das Signal als neu, auch auf der Warteliste
+  const pushKey = (s) => `${s.key}${s.strongerId ? `#s${s.strongerId}` : ''}`;
+  const fresh = triggered.filter((s) => !prevKeys.has(pushKey(s)));
+  const freshQueuedAll = queued.filter((s) => !prevKeys.has(`${pushKey(s)}#q`));
+  const freshStronger = freshQueuedAll.filter((s) => s.strongerId && !prevKeys.has(pushKey(s)));
+  const freshQueued = freshQueuedAll.filter((s) => !freshStronger.includes(s));
+  newState.lastTriggered = [...triggered.map(pushKey), ...queued.map((s) => `${pushKey(s)}#q`)];
   newState.lastRun = prices.asOf;
 
   const signals = {
@@ -157,16 +162,17 @@ export async function main() {
   await writeJson('state.json', newState);
 
   const failedAll = instruments.size > 0 && Object.values(quotes).every((q) => q.stale);
-  const lines = fresh.map((s) => `${s.symbol}${multi && s.depotName ? ` (${s.depotName})` : ''}: ${ACTION_LABELS[s.action] || s.action} – ${s.ruleType === 'watchlist_entry' ? 'Einstiegsmarke Watchlist' : RULE_TYPES[s.ruleType]?.label || s.ruleType}${s.blockedBy ? ` (gesperrt: ${noAmounts(s.blockedBy)})` : ''}`);
+  const lines = fresh.map((s) => `${s.symbol}${multi && s.depotName ? ` (${s.depotName})` : ''}: ${ACTION_LABELS[s.action] || s.action} – ${s.ruleType === 'watchlist_entry' ? 'Einstiegsmarke Watchlist' : RULE_TYPES[s.ruleType]?.label || s.ruleType}${s.strongerId ? ', stärker geworden' : ''}${s.blockedBy ? ` (gesperrt: ${noAmounts(s.blockedBy)})` : ''}`);
   console.log(`Prüflauf ${today}: ${instruments.size} Titel, ${triggered.length} Regeln ausgelöst, davon ${fresh.length} neu.`);
   for (const p of problems) console.log(`Hinweis: ${p}`);
+  for (const s of freshStronger) lines.push(`${s.symbol}: ${ACTION_LABELS[s.action] || s.action} – stärker geworden (auf der Warteliste)`);
   if (freshQueued.length) lines.push(`+${freshQueued.length} ${freshQueued.length === 1 ? 'weiteres Kaufsignal' : 'weitere Kaufsignale'} auf der Warteliste (Kaufbudget, Details in der App)`);
   for (const l of lines) console.log(`Neu: ${l}`);
 
   let message = null;
   const daily = rules.notify?.dailyReport ? dailyReport({ depot, quotes, fx, result, triggered, queued, problems, instruments }) : null;
   if (fresh.length) message = { title: `MarketApp: ${fresh.length === 1 ? '1 Regel' : `${fresh.length} Regeln`} ausgelöst`, body: lines.join('\n') + (daily ? `\n\n${daily}` : ''), tags: 'chart_with_upwards_trend' };
-  else if (lines.length) message = { title: `MarketApp: ${freshQueued.length === 1 ? '1 Kaufsignal' : `${freshQueued.length} Kaufsignale`} auf der Warteliste`, body: lines.join('\n') + (daily ? `\n\n${daily}` : ''), tags: 'hourglass' };
+  else if (lines.length) message = { title: `MarketApp: ${freshQueuedAll.length === 1 ? '1 Kaufsignal' : `${freshQueuedAll.length} Kaufsignale`} auf der Warteliste`, body: lines.join('\n') + (daily ? `\n\n${daily}` : ''), tags: 'hourglass' };
   else if (failedAll) message = { title: 'MarketApp: Prüflauf ohne Kurse', body: 'Die Kurse konnten heute nicht geladen werden. Details im Daten-Repository unter Actions.', tags: 'warning' };
   else if (daily) message = { title: `MarketApp: Tagesbericht ${today.split('-').reverse().join('.')}`, body: daily, tags: 'memo' };
   if (message) {
