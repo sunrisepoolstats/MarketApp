@@ -16,6 +16,8 @@ Die App im Browser liest und schreibt das Daten-Repository mit einem persönlich
 
 Einrichtung Schritt für Schritt: [docs/ANLEITUNG.md](docs/ANLEITUNG.md)
 
+Mehrere getrennte Daten-Repositorys: Der Link-Zusatz `?daten=konto/repository&name=Name` bestimmt, welche Daten die App lädt (`js/profile.js`). Schlüssel und Ansicht liegen im Browser pro Repository getrennt. Startvorlage in [`vorlage/market-data`](vorlage/market-data), Einrichtung in [docs/WEITERES-DEPOT.md](docs/WEITERES-DEPOT.md).
+
 ## Funktionen (Version 1.2)
 
 - **Startseite:** Kacheln für Signale, Depots, Kaufideen, freies Geld sowie Thesen und Termine; jede führt zur Detailseite. Ansicht wählbar: alle Depots, ein Depot, eine Bank oder ein Zweck.

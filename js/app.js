@@ -5,6 +5,7 @@ import { valuate, applyTrade, tradesInMonth, ruleAdherence, fxRate, posKey, filt
 import { RULE_TYPES, GROUPS, ACTION_LABELS, LEVELS, signalLevel, describeRule, validateRule, parseSteps, appliesTo, applySnoozes, addMonths, buysInMonth } from './engine/rules.js';
 import { viewChat, viewChatSettings, loadClaudeSettings, saveClaudeSettings, startPositionChat, thesisCheckPrompt, THESIS_VERDICTS } from './chat.js';
 import { showTransfer, scanTransfer } from './transfer.js';
+import { profile, storageKey, sameRepo } from './profile.js';
 import { rank, weightsOf, RANK_FACTORS, DEFAULT_WEIGHTS } from './engine/ranking.js';
 
 const main = document.getElementById('main');
@@ -52,7 +53,17 @@ document.getElementById('reload').addEventListener('click', async () => {
   render();
 });
 
+showProfile();
 start();
+
+/** Zeigt oben und im Fenstertitel, welches Depot offen ist. */
+function showProfile() {
+  const el = document.getElementById('profile');
+  el.textContent = profile.label;
+  el.title = profile.error ? '' : `Daten: ${loadSettings().owner}/${loadSettings().repo}`;
+  document.body.classList.toggle('linked', profile.linked);
+  if (profile.linked) document.title = `MarketApp ${profile.label}`;
+}
 
 async function start() {
   if (store.configured()) await loadData();
@@ -110,6 +121,7 @@ function route() {
 }
 
 function render() {
+  if (profile.error != null) return viewBadLink();
   const r = route();
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === `#/${NAV[r] ?? 'mehr'}`));
   const asOf = store.data?.prices?.asOf;
@@ -119,11 +131,20 @@ function render() {
   (ROUTES[r] || viewStart)();
 }
 
+function viewBadLink() {
+  main.innerHTML = `
+    <section class="card">
+      <h1>Link unvollständig</h1>
+      <p>Der Link nennt kein gültiges Daten-Repository: <code>${esc(profile.error || '(leer)')}</code></p>
+      <p>Richtig ist die Form <code>?daten=konto/repository</code>, zum Beispiel <code>?daten=meine-firma/market-data&amp;name=Firma</code>.</p>
+    </section>`;
+}
+
 function viewWelcome() {
   main.innerHTML = `
     <section class="card">
       <h1>Willkommen bei MarketApp</h1>
-      <p>Die App ist noch nicht mit deinem privaten Daten-Repository verbunden. Gib einmal pro Gerät deinen Zugriffsschlüssel ein; er bleibt nur in diesem Browser gespeichert.</p>
+      <p>${profile.linked ? `Dieser Link öffnet das Depot <strong>${esc(profile.label)}</strong> (Daten: <code>${esc(profile.owner)}/${esc(profile.repo)}</code>). Es ist in diesem Browser noch nicht verbunden.` : 'Die App ist noch nicht mit deinem privaten Daten-Repository verbunden.'} Gib einmal pro Gerät deinen Zugriffsschlüssel ein; er bleibt nur in diesem Browser gespeichert.</p>
       <p><a class="btn primary" href="#/einstellungen">Verbindung einrichten</a> <button class="btn" id="scan">QR-Code scannen</button></p>
       <p class="muted small">Ist die App auf dem Computer schon eingerichtet? Dort unter ⚙︎ «Auf das Handy übertragen» wählen und hier den QR-Code scannen.</p>
       <p class="muted">Wie du den Schlüssel erstellst, steht in der <a href="https://github.com/sunrisepoolstats/MarketApp/blob/main/docs/ANLEITUNG.md" target="_blank" rel="noopener">Anleitung</a>.</p>
@@ -153,7 +174,7 @@ function signalsFor(symbol, depotId = null) {
 }
 
 const BANKS = ['Swissquote', 'Migros Bank'];
-const VIEW_KEY = 'marketapp.view';
+const VIEW_KEY = storageKey('marketapp.view');
 
 function depots() {
   return store.data.depot.depots;
@@ -1830,6 +1851,9 @@ function viewStats() {
 
 async function applyTransfer(payload) {
   const got = [];
+  // Schlüssel eines anderen Depots nicht unter diesem speichern
+  if (payload.gh?.token && !sameRepo(payload.gh, loadSettings()))
+    return toast(`Dieser QR-Code gehört zu ${payload.gh.owner}/${payload.gh.repo}. Bitte zuerst auf diesem Gerät den Link zu diesem Depot öffnen und dort scannen.`, 'err');
   if (payload.gh?.token) {
     try {
       await new Repo({ ...loadSettings(), ...payload.gh }).headSha();
@@ -1862,10 +1886,11 @@ function viewSettings() {
     <section class="card">
       <h2>Verbindung zum Daten-Repository</h2>
       <p class="muted">Der Zugriffsschlüssel wird nur in diesem Browser gespeichert und nur an GitHub geschickt. Auf einem fremden Gerät nach Gebrauch «Schlüssel vergessen» wählen.</p>
+      ${profile.linked ? `<p class="note">Konto und Repository kommen aus dem Link. Die Schlüssel gelten nur für das Depot ${esc(profile.label)}, nicht für andere Depots in diesem Browser.</p>` : ''}
       <form class="form" id="f">
         <div class="grid2">
-          <label>GitHub-Konto<input name="owner" required value="${esc(s.owner)}"></label>
-          <label>Daten-Repository<input name="repo" required value="${esc(s.repo)}"></label>
+          <label>GitHub-Konto<input name="owner" required value="${esc(s.owner)}" ${profile.linked ? 'readonly' : ''}></label>
+          <label>Daten-Repository<input name="repo" required value="${esc(s.repo)}" ${profile.linked ? 'readonly' : ''}></label>
         </div>
         <label>Zugriffsschlüssel (fine-grained token)<input name="token" type="password" autocomplete="off" placeholder="${s.token ? 'gespeichert, zum Ändern neu eingeben' : 'github_pat_…'}"></label>
         <p class="row-between"><button type="button" class="btn danger" id="forget">Schlüssel vergessen</button><button class="btn primary">Speichern und verbinden</button></p>
@@ -1881,6 +1906,7 @@ function viewSettings() {
     <section class="card">
       <h2>Auf ein anderes Gerät übertragen</h2>
       <p class="muted">Überträgt die Schlüssel per QR-Code, ohne Abtippen und ohne fremden Server. Der QR-Code ist verschlüsselt; auf dem anderen Gerät tippst du zusätzlich einen Code ein, der nur hier auf dem Bildschirm steht.</p>
+      ${profile.linked ? `<p class="note">Auf dem anderen Gerät zuerst den Link zum Depot ${esc(profile.label)} öffnen und dort scannen.</p>` : ''}
       <form class="form" id="tf">
         <label class="inline"><input type="checkbox" name="gh" ${s.token ? 'checked' : 'disabled'}> Zugang zum Daten-Repository (GitHub)</label>
         <label class="inline"><input type="checkbox" name="claude" ${loadClaudeSettings().apiKey ? 'checked' : 'disabled'}> Claude-Schlüssel für den Chat</label>

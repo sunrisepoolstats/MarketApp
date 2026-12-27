@@ -1,0 +1,100 @@
+name: Täglicher Prüflauf
+
+on:
+  schedule:
+    # Montag bis Freitag 22:30 UTC = 23:30 Uhr Zürich (Winter) / 00:30 Uhr (Sommer),
+    # nach Börsenschluss in New York.
+    - cron: '30 22 * * 1-5'
+    # Reserve, falls GitHub den ersten Termin auslässt (kommt bei geplanten Läufen vor):
+    # 01:30 UTC = 02:30 Uhr Zürich. Läuft nur, wenn seit Börsenschluss noch kein Prüflauf war.
+    - cron: '30 1 * * 2-6'
+  workflow_dispatch:
+    inputs:
+      sofort:
+        description: 'Push-Meldung sofort senden (aus = um 12 Uhr Zürich)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Daten holen
+        uses: actions/checkout@v5
+
+      - name: Schon gelaufen?
+        id: guard
+        # Geplante Läufe und der tägliche externe Auslöser (sofort = aus) laufen nur, wenn seit dem
+        # letzten Börsenschluss in New York (16:00 Uhr dort) noch kein Prüflauf war. So gibt es
+        # keine doppelten Läufe, auch wenn GitHub einen Termin stark verspätet nachholt.
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.sofort)
+        run: |
+          node -e '
+            const fs = require("fs");
+            let runAt = 0;
+            try { runAt = Date.parse(JSON.parse(fs.readFileSync("signals.json", "utf8")).runAt) || 0; } catch {}
+            // Letzter Börsenschluss New York (Mo–Fr 16:00 Ortszeit) vor jetzt, in UTC
+            const ny = (d) => Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", hourCycle: "h23" }).formatToParts(d).map((p) => [p.type, p.value]));
+            let t = new Date(Math.floor(Date.now() / 36e5) * 36e5);
+            while (!(ny(t).hour === "16" && !["Sat", "Sun"].includes(ny(t).weekday))) t = new Date(t - 36e5);
+            const skip = runAt > t.getTime();
+            console.log(`Letzter Börsenschluss ${t.toISOString()}, letzter Prüflauf ${runAt ? new Date(runAt).toISOString() : "keiner"}: ${skip ? "schon geprüft, Lauf nicht nötig" : "Lauf startet"}.`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `skip=${skip}\n`);
+          '
+
+      - name: App-Code holen
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: sunrisepoolstats/MarketApp
+          path: app
+
+      - uses: actions/setup-node@v5
+        if: steps.guard.outputs.skip != 'true'
+        with:
+          node-version: 22
+
+      - name: Kurse laden und Regeln prüfen
+        if: steps.guard.outputs.skip != 'true'
+        run: node app/check/run.mjs --data .
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          # Von Hand gestartet: Meldung sofort (ausser «sofort» ist aus, z.B. beim täglichen
+          # externen Auslöser). Geplant: Meldung um 12:00 Uhr Zürich.
+          NOTIFY_NOW: ${{ github.event_name == 'workflow_dispatch' && inputs.sofort && '1' || '' }}
+          # Die Meldung öffnet die App direkt mit den Daten dieses Repositorys
+          APP_URL: https://sunrisepoolstats.github.io/MarketApp/?daten=${{ github.repository }}
+
+      - name: Ergebnis speichern
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          git config user.name "MarketApp Prüflauf"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add prices signals.json state.json depot.json
+          if git diff --cached --quiet; then echo "Keine Änderungen"; exit 0; fi
+          git commit -m "Prüflauf $(date -u +%F)"
+          result=$(git rev-parse HEAD)
+          for i in 1 2 3; do
+            if git pull --rebase --autostash --quiet; then
+              git push && exit 0
+            else
+              # Konflikt, z.B. weil depot.json in der App gleichzeitig geändert wurde:
+              # Stand der App behalten und nur Kurse, Signale und Zustand speichern.
+              # Fehlende Startkurse setzt dann die App beim nächsten Öffnen.
+              git rebase --abort || true
+              git fetch --quiet origin main
+              git reset --hard --quiet origin/main
+              git checkout "$result" -- prices signals.json state.json
+              git commit -m "Prüflauf $(date -u +%F) (ohne depot.json)" && git push && exit 0
+            fi
+            sleep 5
+          done
+          exit 1
