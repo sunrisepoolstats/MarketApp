@@ -2,15 +2,19 @@
 // Der Zugriffsschlüssel (fine-grained token) bleibt im Browser (localStorage)
 // und wird nur an api.github.com geschickt.
 
+import { profile, storageKey } from './profile.js';
+
 const API = 'https://api.github.com';
-const KEY = 'marketapp.settings';
+const KEY = storageKey('marketapp.settings');
 
 export function loadSettings() {
+  const base = { owner: profile.owner, repo: profile.repo, branch: 'main', token: '' };
+  let saved = {};
   try {
-    return { owner: 'sunrisepoolstats', repo: 'marketapp-data', branch: 'main', token: '', ...JSON.parse(localStorage.getItem(KEY) || '{}') };
-  } catch {
-    return { owner: 'sunrisepoolstats', repo: 'marketapp-data', branch: 'main', token: '' };
-  }
+    saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+  } catch {}
+  // Steht das Repository im Link, gilt immer der Link.
+  return { ...base, ...saved, ...(profile.linked ? { owner: profile.owner, repo: profile.repo } : {}) };
 }
 
 export function saveSettings(s) {
@@ -62,6 +66,7 @@ export class Repo {
       } catch {}
       if (res.status === 401) msg = 'Der Zugriffsschlüssel ist ungültig oder abgelaufen.';
       if (res.status === 404) msg = 'Daten-Repository oder Datei nicht gefunden. Stimmen Name und Berechtigung des Schlüssels?';
+      if (res.status === 409 && /empty/i.test(msg)) msg = 'Das Daten-Repository ist noch leer. Zuerst die Startvorlage hineinlegen oder auf GitHub eine erste Datei (README) erstellen.';
       throw new GitHubError(res.status, msg);
     }
     return res.status === 204 ? null : res.json();

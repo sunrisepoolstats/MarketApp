@@ -17,13 +17,14 @@
 //   usage: { input, output, cacheRead, cacheWrite, searches, usd }, createdAt, updatedAt
 // }
 
+import { storageKey } from './profile.js';
 import Anthropic from './vendor/anthropic-sdk.js';
 import { store, newId, readExtra, writeExtra, todayIso } from './store.js';
 import { esc, toast, formData, dateTime, chf, num, date } from './ui.js';
 import { valuate, posKey, fxRate, dividendStats } from './engine/portfolio.js';
 import { RULE_TYPES, GROUPS, STATUS_LABELS, ACTION_LABELS, describeRule, validateRule, parseSteps } from './engine/rules.js';
 
-const SETTINGS_KEY = 'marketapp.claude';
+const SETTINGS_KEY = storageKey('marketapp.claude');
 const INDEX = 'chats/index.json';
 
 export const MODELS = {

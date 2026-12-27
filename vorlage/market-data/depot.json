@@ -1,0 +1,15 @@
+{
+  "depots": [
+    {
+      "id": "d_haupt",
+      "name": "Hauptdepot",
+      "bank": "",
+      "purpose": "",
+      "note": "",
+      "basis": "start",
+      "cashChf": null,
+      "dividendPoolChf": 0
+    }
+  ],
+  "positions": []
+}
